@@ -330,7 +330,13 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
 // hidden WKWebView fetch (works when only the app's TLS stack is affected).
 - (void)failoverForURL:(NSString *)urlString {
     __block BOOL finished = NO;
+    __block NSInteger remaining = 1; // the WebKit fetch always runs
+    BOOL useProxy = TVImageProxyEnabled();
+    if (useProxy) {
+        remaining += 1;
+    }
     __weak typeof(self) weakSelf = self;
+
     void (^finish)(UIImage *) = ^(UIImage *image) {
         __strong typeof(self) strongSelf = weakSelf;
         if (!strongSelf || finished) {
@@ -340,22 +346,35 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
         [strongSelf deliverImage:image forURL:urlString];
     };
 
-    if (TVImageProxyEnabled()) {
+    void (^strategyDone)(UIImage *) = ^(UIImage *image) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (image) {
+                finish(image);
+                return;
+            }
+            remaining -= 1;
+            if (remaining <= 0) {
+                // Nothing worked: answer with nil so the caller is not left
+                // waiting and the URL can be retried later.
+                finish(nil);
+            }
+        });
+    };
+
+    if (useProxy) {
         [self fetchProxiedImage:urlString completion:^(UIImage *image) {
             if (!image) {
                 NSLog(@"[TwitchLite] image proxy failed for %@", urlString);
-                return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{ finish(image); });
+            strategyDone(image);
         }];
     }
 
     [[TVImageWebFallback shared] loadURL:urlString completion:^(UIImage *fallbackImage) {
         if (!fallbackImage) {
             NSLog(@"[TwitchLite] image WebKit fallback failed for %@", urlString);
-            return;
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ finish(fallbackImage); });
+        strategyDone(fallbackImage);
     }];
 }
 
