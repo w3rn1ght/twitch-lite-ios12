@@ -317,9 +317,10 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
             });
             return;
         }
-        NSLog(@"[TwitchLite] image load failed %@ (http %ld, %lu bytes, %@); trying fallbacks",
+        NSLog(@"[TwitchLite] image load failed %@ (http %ld, %lu bytes, %@ [%@ %ld]); trying fallbacks",
               urlString, (long)http.statusCode, (unsigned long)data.length,
-              error.localizedDescription ?: @"no error");
+              error.localizedDescription ?: @"no error",
+              error.domain ?: @"-", (long)error.code);
         [self failoverForURL:urlString];
     }];
     [task resume];
@@ -434,7 +435,8 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
         UIImage *image = data.length ? [UIImage imageWithData:data] : nil;
         NSString *report = nil;
         if (error) {
-            report = [NSString stringWithFormat:@"ошибка: %@", error.localizedDescription];
+            report = [NSString stringWithFormat:@"ошибка: %@ [%@ %ld]",
+                      error.localizedDescription, error.domain, (long)error.code];
         } else if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
             report = [NSString stringWithFormat:@"HTTP %ld", (long)http.statusCode];
         } else if (!image) {
