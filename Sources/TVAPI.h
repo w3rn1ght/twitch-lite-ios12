@@ -5,9 +5,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^TVAPIDataCompletion)(id _Nullable data, NSError * _Nullable error);
 
+// Client ID that owns tokens issued by the OAuth device flow (QR login).
+// Tokens from the web login belong to the web client ID instead, so the API
+// tries both and remembers the one that works.
+FOUNDATION_EXPORT NSString *const TVDeviceFlowClientID;
+
 @interface TVAPI : NSObject
 
 + (instancetype)shared;
+
+- (void)resetClientIDOverride;
 
 - (void)graphQLQuery:(NSString *)query
            variables:(nullable NSDictionary *)variables

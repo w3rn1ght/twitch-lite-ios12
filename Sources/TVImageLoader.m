@@ -6,6 +6,36 @@ static NSString *const TVImageUserAgent =
     @"Mozilla/5.0 (iPad; CPU OS 12_4 like Mac OS X) AppleWebKit/605.1.15 "
     @"(KHTML, like Gecko) Version/12.1.2 Mobile/15E148 Safari/604.1";
 
+NSString *const TVImageProxyEnabledDefaultsKey = @"TVImageProxyEnabled";
+
+BOOL TVImageProxyEnabled(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:TVImageProxyEnabledDefaultsKey] == nil) {
+        return YES;
+    }
+    return [defaults boolForKey:TVImageProxyEnabledDefaultsKey];
+}
+
+// Public image proxy hosted on Cloudflare. Used only when both the direct
+// request and the WebKit request fail (for example when the Twitch CDN domain
+// is blocked or filtered by the network).
+NSString *TVProxiedImageURLString(NSString *urlString) {
+    if (urlString.length == 0) {
+        return urlString;
+    }
+    NSRange scheme = [urlString rangeOfString:@"://"];
+    NSString *rest = scheme.location == NSNotFound
+        ? urlString
+        : [urlString substringFromIndex:scheme.location + scheme.length];
+    NSMutableCharacterSet *allowed = [[NSMutableCharacterSet alloc] init];
+    [allowed addCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/:@"];
+    NSString *encoded = [rest stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    if (encoded.length == 0) {
+        return urlString;
+    }
+    return [NSString stringWithFormat:@"https://wsrv.nl/?url=%@", encoded];
+}
+
 #pragma mark - WebKit fallback
 
 // Some networks/jailbreak setups refuse plain NSURLSession requests to the
@@ -195,6 +225,8 @@ static NSString *const TVImageUserAgent =
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *inFlight;
 - (void)deliverImage:(nullable UIImage *)image forURL:(NSString *)urlString;
+- (void)failoverForURL:(NSString *)urlString;
+- (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
 @end
 
 @implementation TVImageLoader
@@ -267,7 +299,7 @@ static NSString *const TVImageUserAgent =
     }
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    request.timeoutInterval = 20.0;
+    request.timeoutInterval = 12.0;
     [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
     [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
@@ -285,14 +317,71 @@ static NSString *const TVImageUserAgent =
             });
             return;
         }
-        NSLog(@"[TwitchLite] image load failed %@ (http %ld, %lu bytes, %@); trying WebKit",
+        NSLog(@"[TwitchLite] image load failed %@ (http %ld, %lu bytes, %@); trying fallbacks",
               urlString, (long)http.statusCode, (unsigned long)data.length,
               error.localizedDescription ?: @"no error");
-        [[TVImageWebFallback shared] loadURL:urlString completion:^(UIImage *fallbackImage) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self deliverImage:fallbackImage forURL:urlString];
-            });
+        [self failoverForURL:urlString];
+    }];
+    [task resume];
+}
+
+// Runs the remaining strategies in parallel and delivers the first image that
+// arrives: a public image proxy (works when the CDN host is blocked) and the
+// hidden WKWebView fetch (works when only the app's TLS stack is affected).
+- (void)failoverForURL:(NSString *)urlString {
+    __block BOOL finished = NO;
+    __weak typeof(self) weakSelf = self;
+    void (^finish)(UIImage *) = ^(UIImage *image) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || finished) {
+            return;
+        }
+        finished = YES;
+        [strongSelf deliverImage:image forURL:urlString];
+    };
+
+    if (TVImageProxyEnabled()) {
+        [self fetchProxiedImage:urlString completion:^(UIImage *image) {
+            if (!image) {
+                NSLog(@"[TwitchLite] image proxy failed for %@", urlString);
+                return;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ finish(image); });
         }];
+    }
+
+    [[TVImageWebFallback shared] loadURL:urlString completion:^(UIImage *fallbackImage) {
+        if (!fallbackImage) {
+            NSLog(@"[TwitchLite] image WebKit fallback failed for %@", urlString);
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(fallbackImage); });
+    }];
+}
+
+- (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage *))completion {
+    NSURL *url = [NSURL URLWithString:TVProxiedImageURLString(urlString)];
+    if (!url) {
+        completion(nil);
+        return;
+    }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 25.0;
+    [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"image/jpeg,image/png,image/*;q=0.8" forHTTPHeaderField:@"Accept"];
+    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
+                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        UIImage *image = nil;
+        if (error == nil && data.length > 0 && (http == nil || (http.statusCode >= 200 && http.statusCode < 300))) {
+            image = [UIImage imageWithData:data];
+        }
+        if (!image) {
+            NSLog(@"[TwitchLite] image proxy %@: http %ld, %lu bytes, %@",
+                  url, (long)http.statusCode, (unsigned long)data.length,
+                  error.localizedDescription ?: @"no error");
+        }
+        completion(image);
     }];
     [task resume];
 }

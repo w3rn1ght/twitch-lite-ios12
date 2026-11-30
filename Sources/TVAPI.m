@@ -5,6 +5,8 @@ static NSString *const TVGQLURL = @"https://gql.twitch.tv/gql";
 static NSString *const TVTwitchClientID = @"kimne78kx3ncx6brgo4mv6wki5h1ko";
 static NSString *const TVAPIErrorDomain = @"TVAPIErrorDomain";
 
+NSString *const TVDeviceFlowClientID = @"ue6666qo983tsx6so1t0vnawi233wa";
+
 static NSError *TVAPIError(NSString *message) {
     return [NSError errorWithDomain:TVAPIErrorDomain
                                code:1
@@ -37,6 +39,13 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     return [value stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
 }
 
+@interface TVAPI ()
+
+// Client ID that last worked with the current token (web or device flow).
+@property (nonatomic, copy, nullable) NSString *clientIDOverride;
+
+@end
+
 @implementation TVAPI
 
 + (instancetype)shared {
@@ -64,31 +73,81 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         return;
     }
 
+    [self performRequestBody:body candidates:[self clientIDCandidates] index:0 completion:completion];
+}
+
+#pragma mark - Transport
+
+- (NSArray<NSString *> *)clientIDCandidates {
+    NSString *override = self.clientIDOverride;
+    if (override.length == 0) {
+        return @[TVTwitchClientID, TVDeviceFlowClientID];
+    }
+    NSString *other = [override isEqualToString:TVDeviceFlowClientID] ? TVTwitchClientID : TVDeviceFlowClientID;
+    return @[override, other];
+}
+
+- (void)resetClientIDOverride {
+    self.clientIDOverride = nil;
+}
+
+- (void)performRequestBody:(NSData *)body
+                candidates:(NSArray<NSString *> *)candidates
+                     index:(NSUInteger)index
+                completion:(TVAPIDataCompletion)completion {
+    if (index >= candidates.count) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(nil, TVAPIError(@"Twitch API недоступен."));
+        });
+        return;
+    }
+    NSString *clientID = candidates[index];
+
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:TVGQLURL]];
     request.HTTPMethod = @"POST";
     request.HTTPBody = body;
     request.timeoutInterval = 25.0;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [request setValue:TVTwitchClientID forHTTPHeaderField:@"Client-ID"];
+    [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
     [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
-    [request setValue:@"TwitchLite/1.0 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.2 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     NSString *token = [TVSession shared].token;
     if (token.length) {
         [request setValue:[NSString stringWithFormat:@"OAuth %@", token] forHTTPHeaderField:@"Authorization"];
     }
 
+    __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
         if (error) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, error); });
             return;
         }
         NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-        if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
-            NSString *message = [NSString stringWithFormat:@"Twitch API вернул HTTP %ld.", (long)http.statusCode];
+        NSInteger status = http.statusCode;
+        if (http && (status < 200 || status >= 300)) {
+            // Tokens are bound to the client ID that issued them: the web
+            // login and the QR device flow use different ones. Retry once
+            // with the other client ID before giving up.
+            if ((status == 401 || status == 403) && token.length > 0 && index + 1 < candidates.count) {
+                NSString *next = candidates[index + 1];
+                NSLog(@"[TwitchLite] GQL HTTP %ld with client %@, retrying with %@",
+                      (long)status, clientID, next);
+                strongSelf.clientIDOverride = next;
+                [strongSelf performRequestBody:body candidates:candidates index:index + 1 completion:completion];
+                return;
+            }
+            NSString *message = [NSString stringWithFormat:@"Twitch API вернул HTTP %ld.", (long)status];
+            if (status == 401 || status == 403) {
+                message = @"Twitch не принял токен входа. Войдите в аккаунт заново.";
+            }
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, TVAPIError(message)); });
             return;
         }
@@ -100,6 +159,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
             });
             return;
         }
+        strongSelf.clientIDOverride = clientID;
         NSDictionary *dict = (NSDictionary *)json;
         id dataObject = dict[@"data"];
         NSArray *errors = [dict[@"errors"] isKindOfClass:[NSArray class]] ? dict[@"errors"] : @[];

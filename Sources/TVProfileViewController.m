@@ -244,6 +244,7 @@
     [sections addObject:@[
         @{@"title": @"Версия", @"detail": version},
         @{@"title": @"Диагностика", @"detail": @"картинки и API", @"action": @"diagnostics"},
+        @{@"title": @"Прокси картинок", @"detail": TVImageProxyEnabled() ? @"вкл" : @"выкл", @"action": @"imageproxy"},
         @{@"title": @"Сбросить кэш картинок", @"action": @"clearcache"},
         @{@"title": @"Открыть twitch.tv", @"action": @"safari"},
         @{@"title": @"О приложении", @"action": @"about"},
@@ -353,6 +354,7 @@
 - (void)showDiagnostics {
     __block NSString *avatarReport = @"нет ответа";
     __block NSString *boxArtReport = @"нет ответа";
+    __block NSString *proxyReport = @"выключен";
     __block NSString *apiReport = @"нет ответа";
     dispatch_group_t group = dispatch_group_create();
 
@@ -369,6 +371,15 @@
         boxArtReport = report ?: @"—";
         dispatch_group_leave(group);
     }];
+
+    if (TVImageProxyEnabled()) {
+        dispatch_group_enter(group);
+        [[TVImageLoader shared] probeURL:TVProxiedImageURLString(@"https://static-cdn.jtvnw.net/ttv-boxart/509658-120x160.jpg")
+                              completion:^(NSString *report) {
+            proxyReport = report ?: @"—";
+            dispatch_group_leave(group);
+        }];
+    }
 
     dispatch_group_enter(group);
     [[TVAPI shared] fetchTopStreamsWithCompletion:^(NSArray<TVStream *> *streams, NSError *error) {
@@ -392,9 +403,10 @@
             @"Twitch Lite %@\n%@ · iOS %@\n\n"
             @"API: %@\n"
             @"Аватар (CDN): %@\n"
-            @"Обложка (CDN): %@\n\n"
-            @"Если CDN отвечает ошибкой, картинки блокирует сеть или VPN, а не приложение.",
-            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport];
+            @"Обложка (CDN): %@\n"
+            @"Прокси: %@\n\n"
+            @"Если CDN отвечает ошибкой, а прокси работает, картинки блокирует сеть — оставьте прокси включённым.",
+            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, proxyReport];
         TVShowAlert(strongSelf, @"Диагностика", message);
     });
 }
@@ -462,6 +474,17 @@
         self.tabBarController.selectedIndex = 3;
     } else if ([action isEqualToString:@"diagnostics"]) {
         [self showDiagnostics];
+    } else if ([action isEqualToString:@"imageproxy"]) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        BOOL enabled = !TVImageProxyEnabled();
+        [defaults setBool:enabled forKey:TVImageProxyEnabledDefaultsKey];
+        [defaults synchronize];
+        [[TVImageLoader shared] clearCache];
+        [self updateUI];
+        TVShowAlert(self, enabled ? @"Прокси включён" : @"Прокси выключен",
+                    enabled
+                        ? @"Если Twitch CDN недоступен напрямую, картинки будут загружаться через публичный прокси wsrv.nl."
+                        : @"Картинки будут загружаться только напрямую с Twitch. Потяните экраны вниз, чтобы обновить их.");
     } else if ([action isEqualToString:@"clearcache"]) {
         [[TVImageLoader shared] clearCache];
         TVShowAlert(self, @"Готово", @"Кэш картинок очищен. Потяните экраны вниз, чтобы загрузить их заново.");

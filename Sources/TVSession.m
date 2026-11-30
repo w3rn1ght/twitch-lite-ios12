@@ -59,6 +59,7 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
     }
 
     self.token = clean;
+    [[TVAPI shared] resetClientIDOverride];
     __weak typeof(self) weakSelf = self;
     [[TVAPI shared] fetchCurrentUserWithCompletion:^(TVUser *user, NSError *error) {
         __strong typeof(self) strongSelf = weakSelf;
@@ -121,6 +122,7 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
 - (void)logout {
     self.token = nil;
     self.currentUser = nil;
+    [[TVAPI shared] resetClientIDOverride];
     [self deleteToken];
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:TVCurrentUserDefaultsKey];
     [[NSUserDefaults standardUserDefaults] synchronize];

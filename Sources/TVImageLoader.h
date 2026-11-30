@@ -14,6 +14,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+extern NSString *const TVImageProxyEnabledDefaultsKey;
+
+// YES unless the user turned the image proxy off in Profile.
+BOOL TVImageProxyEnabled(void);
+// URL of the same image through the public proxy, or the input when empty.
+NSString *TVProxiedImageURLString(NSString *urlString);
+
 @interface TVRemoteImageView : UIImageView
 
 @property (nonatomic, copy, nullable) NSString *urlString;

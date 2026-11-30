@@ -3,6 +3,7 @@
 #import "TVTheme.h"
 #import "TVSession.h"
 #import "TVCommonViews.h"
+#import "TVQRLoginViewController.h"
 
 static NSString *const TVLoginURL = @"https://www.twitch.tv/login";
 static NSString *const TVDesktopUserAgent =
@@ -62,6 +63,11 @@ static NSString *const TVDesktopUserAgent =
     self.edgesForExtendedLayout = UIRectEdgeNone;
     self.extendedLayoutIncludesOpaqueBars = NO;
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(sessionDidChange:)
+                                                 name:TVSessionDidChangeNotification
+                                               object:nil];
+
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"Отмена"
                                          style:UIBarButtonItemStylePlain
@@ -79,6 +85,25 @@ static NSString *const TVDesktopUserAgent =
     self.progressView.trackTintColor = TVColorSurfaceAlt();
     self.progressView.progress = 0.0;
     [self.view addSubview:self.progressView];
+
+    UIButton *qrButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    qrButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [qrButton setTitle:@"Войти по QR-коду" forState:UIControlStateNormal];
+    [qrButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    qrButton.titleLabel.font = TVFont(15.0, UIFontWeightSemibold);
+    qrButton.backgroundColor = TVColorPurple();
+    qrButton.layer.cornerRadius = 21.0;
+    qrButton.clipsToBounds = YES;
+    [qrButton addTarget:self action:@selector(qrTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:qrButton];
+
+    UILabel *hintLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    hintLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    hintLabel.text = @"или войдите на сайте Twitch";
+    hintLabel.textColor = TVColorMuted();
+    hintLabel.font = TVFont(11.0, UIFontWeightRegular);
+    hintLabel.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:hintLabel];
 
     WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
     configuration.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
@@ -109,7 +134,16 @@ static NSString *const TVDesktopUserAgent =
         [self.progressView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.progressView.heightAnchor constraintEqualToConstant:2.0],
 
-        [self.webView.topAnchor constraintEqualToAnchor:self.progressView.bottomAnchor],
+        [qrButton.topAnchor constraintEqualToAnchor:self.progressView.bottomAnchor constant:12.0],
+        [qrButton.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [qrButton.heightAnchor constraintEqualToConstant:42.0],
+        [qrButton.widthAnchor constraintLessThanOrEqualToConstant:440.0],
+
+        [hintLabel.topAnchor constraintEqualToAnchor:qrButton.bottomAnchor constant:8.0],
+        [hintLabel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [hintLabel.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor constant:-32.0],
+
+        [self.webView.topAnchor constraintEqualToAnchor:hintLabel.bottomAnchor constant:8.0],
         [self.webView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.webView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.webView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
@@ -119,6 +153,10 @@ static NSString *const TVDesktopUserAgent =
         [self.overlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.overlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
+
+    NSLayoutConstraint *qrWidth = [qrButton.widthAnchor constraintEqualToAnchor:self.view.widthAnchor constant:-32.0];
+    qrWidth.priority = UILayoutPriorityDefaultHigh;
+    qrWidth.active = YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -143,6 +181,7 @@ static NSString *const TVDesktopUserAgent =
 
 - (void)dealloc {
     [self stopCookiePolling];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     self.webView.navigationDelegate = nil;
     @try {
         [self.webView removeObserver:self forKeyPath:@"estimatedProgress"];
@@ -254,6 +293,24 @@ static NSString *const TVDesktopUserAgent =
             }
         });
     }];
+}
+
+- (void)qrTapped {
+    [self stopCookiePolling];
+    [TVQRLoginViewController presentFromViewController:self];
+}
+
+- (void)sessionDidChange:(NSNotification *)notification {
+    if (![TVSession shared].isLoggedIn) {
+        return;
+    }
+    [self stopCookiePolling];
+    UIViewController *presenter = self.presentingViewController ?: self.navigationController.presentingViewController;
+    if (presenter) {
+        [presenter dismissViewControllerAnimated:YES completion:nil];
+    } else {
+        [self dismissViewControllerAnimated:YES completion:nil];
+    }
 }
 
 - (void)manualTokenTapped {
