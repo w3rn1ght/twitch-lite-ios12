@@ -354,7 +354,9 @@
 - (void)showDiagnostics {
     __block NSString *avatarReport = @"нет ответа";
     __block NSString *boxArtReport = @"нет ответа";
+    __block NSString *previewReport = @"нет ответа";
     __block NSString *proxyReport = @"выключен";
+    __block NSString *ddgReport = @"выключен";
     __block NSString *apiReport = @"нет ответа";
     dispatch_group_t group = dispatch_group_create();
 
@@ -379,6 +381,13 @@
             proxyReport = report ?: @"—";
             dispatch_group_leave(group);
         }];
+
+        dispatch_group_enter(group);
+        [[TVImageLoader shared] probeURL:TVDDGProxiedImageURLString(@"https://static-cdn.jtvnw.net/ttv-boxart/509658-120x160.jpg")
+                              completion:^(NSString *report) {
+            ddgReport = report ?: @"—";
+            dispatch_group_leave(group);
+        }];
     }
 
     dispatch_group_enter(group);
@@ -387,6 +396,14 @@
             apiReport = [NSString stringWithFormat:@"OK · %lu стримов", (unsigned long)streams.count];
         } else {
             apiReport = error.localizedDescription ?: @"ошибка";
+        }
+        NSString *previewURL = streams.firstObject.previewURL;
+        if (previewURL.length > 0) {
+            dispatch_group_enter(group);
+            [[TVImageLoader shared] probeURL:previewURL completion:^(NSString *report) {
+                previewReport = report ?: @"—";
+                dispatch_group_leave(group);
+            }];
         }
         dispatch_group_leave(group);
     }];
@@ -404,9 +421,11 @@
             @"API: %@\n"
             @"Аватар (CDN): %@\n"
             @"Обложка (CDN): %@\n"
-            @"Прокси: %@\n\n"
+            @"Превью (CDN): %@\n"
+            @"Прокси wsrv: %@\n"
+            @"Прокси DDG: %@\n\n"
             @"Если CDN отвечает ошибкой, а прокси работает, картинки блокирует сеть — оставьте прокси включённым.",
-            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, proxyReport];
+            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, previewReport, proxyReport, ddgReport];
         TVShowAlert(strongSelf, @"Диагностика", message);
     });
 }
@@ -483,7 +502,7 @@
         [self updateUI];
         TVShowAlert(self, enabled ? @"Прокси включён" : @"Прокси выключен",
                     enabled
-                        ? @"Если Twitch CDN недоступен напрямую, картинки будут загружаться через публичный прокси wsrv.nl."
+                        ? @"Если Twitch CDN недоступен напрямую, картинки будут загружаться через публичные прокси wsrv.nl и DuckDuckGo."
                         : @"Картинки будут загружаться только напрямую с Twitch. Потяните экраны вниз, чтобы обновить их.");
     } else if ([action isEqualToString:@"clearcache"]) {
         [[TVImageLoader shared] clearCache];

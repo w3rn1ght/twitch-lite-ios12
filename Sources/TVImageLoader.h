@@ -20,6 +20,8 @@ extern NSString *const TVImageProxyEnabledDefaultsKey;
 BOOL TVImageProxyEnabled(void);
 // URL of the same image through the public proxy, or the input when empty.
 NSString *TVProxiedImageURLString(NSString *urlString);
+// Same image through DuckDuckGo's public image proxy (independent of Cloudflare).
+NSString *TVDDGProxiedImageURLString(NSString *urlString);
 
 @interface TVRemoteImageView : UIImageView
 

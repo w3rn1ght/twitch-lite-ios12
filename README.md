@@ -1,4 +1,4 @@
-# Twitch Lite (iOS 12)
+﻿# Twitch Lite (iOS 12)
 
 [![Build Twitch Lite](https://github.com/w3rn1ght/twitch-lite-ios12/actions/workflows/build.yml/badge.svg)](https://github.com/w3rn1ght/twitch-lite-ios12/actions/workflows/build.yml)
 
@@ -54,7 +54,7 @@ export THEOS_MAKE_PATH=$THEOS/makefiles
 make package FINALPACKAGE=1
 ```
 
-Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.2.2_iphoneos-arm.deb`.
+Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.2.3_iphoneos-arm.deb`.
 
 Скрипт-обёртка (выставляет права на maintainer-скрипты и запускает сборку):
 
@@ -66,7 +66,7 @@ make package FINALPACKAGE=1
 
 В репозитории есть workflow `.github/workflows/build.yml`: он поднимает
 macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` и складывает его в
-артефакты. При пуше тега вида `v1.2.2` пакет автоматически прикрепляется к
+артефакты. При пуше тега вида `v1.2.3` пакет автоматически прикрепляется к
 релизу.
 
 Запуск вручную: **Actions → Build Twitch Lite → Run workflow**.
@@ -76,7 +76,7 @@ macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` 
 ```sh
 scp packages/*.deb root@<ipadress>:/var/root/
 ssh root@<ipadress>
-dpkg -i /var/root/com.w3rn1ght.twitchlite_1.2.2_iphoneos-arm.deb
+dpkg -i /var/root/com.w3rn1ght.twitchlite_1.2.3_iphoneos-arm.deb
 ```
 
 `postinst` сам вызывает `uicache` и `sbreload`, иконка появляется на домашнем
@@ -126,14 +126,16 @@ dpkg -i /var/root/com.w3rn1ght.twitchlite_1.2.2_iphoneos-arm.deb
 ## Если не грузятся картинки
 
 Профиль → **Диагностика** — покажет версию iOS, состояние GraphQL API и ответы
-CDN для аватара и обложки. Если CDN отвечает ошибкой, картинки блокирует сеть
-или VPN, а не приложение.
+CDN для аватара, обложки и настоящего превью стрима, а также обоих прокси.
+Если CDN отвечает ошибкой, картинки блокирует сеть или VPN, а не приложение.
 
 Загрузчик изображений сначала идёт через `NSURLSession` с браузерным
-`User-Agent` и `Referer`. Если запрос не удался, параллельно запускаются два
-резервных способа: загрузка через `WKWebView` (сеть WebKit) и через публичный
-image-proxy `wsrv.nl` — он помогает, когда домен `static-cdn.jtvnw.net`
-блокируется провайдером или VPN. Первый успешный результат попадает в кэш.
+`User-Agent` и `Referer`. Если ответа нет дольше 2,5 секунды, параллельно
+запускаются три резервных способа: два публичных image-proxy (`wsrv.nl` и
+`external-content.duckduckgo.com`) и загрузка через `WKWebView` (сеть WebKit).
+Первый успешный результат попадает в кэш. Прокси помогают, когда домен
+`static-cdn.jtvnw.net` блокируется провайдером или VPN, а два разных прокси
+страхуют друг друга, если один из них недоступен.
 
 Профиль → **Прокси картинок** отключает или включает резервный прокси,
 **Сбросить кэш картинок** очищает кэш.

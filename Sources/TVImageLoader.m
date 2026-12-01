@@ -16,13 +16,10 @@ BOOL TVImageProxyEnabled(void) {
     return [defaults boolForKey:TVImageProxyEnabledDefaultsKey];
 }
 
-// Public image proxy hosted on Cloudflare. Used only when both the direct
-// request and the WebKit request fail (for example when the Twitch CDN domain
-// is blocked or filtered by the network).
-NSString *TVProxiedImageURLString(NSString *urlString) {
-    if (urlString.length == 0) {
-        return urlString;
-    }
+// Public image proxies. wsrv.nl (Cloudflare) is the primary one; the
+// DuckDuckGo proxy is an independent fallback in case Cloudflare is throttled
+// on the user's network (a common situation in Russia).
+static NSString *TVProxyEncodedSource(NSString *urlString) {
     NSRange scheme = [urlString rangeOfString:@"://"];
     NSString *rest = scheme.location == NSNotFound
         ? urlString
@@ -30,10 +27,29 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
     NSMutableCharacterSet *allowed = [[NSMutableCharacterSet alloc] init];
     [allowed addCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/:@"];
     NSString *encoded = [rest stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    return encoded.length ? encoded : nil;
+}
+
+NSString *TVProxiedImageURLString(NSString *urlString) {
+    if (urlString.length == 0) {
+        return urlString;
+    }
+    NSString *encoded = TVProxyEncodedSource(urlString);
     if (encoded.length == 0) {
         return urlString;
     }
     return [NSString stringWithFormat:@"https://wsrv.nl/?url=%@", encoded];
+}
+
+NSString *TVDDGProxiedImageURLString(NSString *urlString) {
+    if (urlString.length == 0) {
+        return urlString;
+    }
+    NSString *encoded = TVProxyEncodedSource(urlString);
+    if (encoded.length == 0) {
+        return urlString;
+    }
+    return [NSString stringWithFormat:@"https://external-content.duckduckgo.com/iu/?u=%@", encoded];
 }
 
 #pragma mark - WebKit fallback
@@ -225,9 +241,11 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *inFlight;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *degradedHosts;
+@property (nonatomic, strong) NSMutableSet<NSString *> *failoverURLs;
 - (void)deliverImage:(nullable UIImage *)image forURL:(NSString *)urlString;
 - (void)failoverForURL:(NSString *)urlString;
 - (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
+- (void)fetchImageAtURLString:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
 - (BOOL)hostIsDegraded:(nullable NSString *)host;
 - (void)markHostDegraded:(nullable NSString *)host;
 @end
@@ -250,6 +268,7 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
         _cache.countLimit = 240;
         _inFlight = [NSMutableDictionary dictionary];
         _degradedHosts = [NSMutableDictionary dictionary];
+        _failoverURLs = [NSMutableSet set];
         // The API requests already work through the shared session, so reuse the
         // exact same networking stack for images instead of a custom session.
         _session = [NSURLSession sharedSession];
@@ -339,6 +358,16 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
         [self failoverForURL:urlString];
     }];
     [task resume];
+
+    // Do not make the user wait for the full timeout when the CDN is filtered:
+    // start the proxy/WebKit strategies in parallel after a short head start.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.inFlight[urlString] == nil) {
+            return;
+        }
+        NSLog(@"[TwitchLite] image direct request is slow, racing fallbacks for %@", urlString);
+        [self failoverForURL:urlString];
+    });
 }
 
 - (BOOL)hostIsDegraded:(NSString *)host {
@@ -377,9 +406,17 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
 }
 
 // Runs the remaining strategies in parallel and delivers the first image that
-// arrives: a public image proxy (works when the CDN host is blocked) and the
-// hidden WKWebView fetch (works when only the app's TLS stack is affected).
+// arrives: two independent public image proxies (work when the CDN host is
+// blocked) and the hidden WKWebView fetch (works when only the app's TLS stack
+// is affected).
 - (void)failoverForURL:(NSString *)urlString {
+    @synchronized (self.failoverURLs) {
+        if ([self.failoverURLs containsObject:urlString]) {
+            return;
+        }
+        [self.failoverURLs addObject:urlString];
+    }
+
     __block BOOL finished = NO;
     __block NSInteger remaining = 1; // the WebKit fetch always runs
     BOOL useProxy = TVImageProxyEnabled();
@@ -394,6 +431,9 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
             return;
         }
         finished = YES;
+        @synchronized (strongSelf.failoverURLs) {
+            [strongSelf.failoverURLs removeObject:urlString];
+        }
         [strongSelf deliverImage:image forURL:urlString];
     };
 
@@ -415,7 +455,7 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
     if (useProxy) {
         [self fetchProxiedImage:urlString completion:^(UIImage *image) {
             if (!image) {
-                NSLog(@"[TwitchLite] image proxy failed for %@", urlString);
+                NSLog(@"[TwitchLite] image proxies failed for %@", urlString);
             }
             strategyDone(image);
         }];
@@ -429,8 +469,36 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
     }];
 }
 
+// Tries both public proxies at the same time and returns the first image.
 - (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage *))completion {
-    NSURL *url = [NSURL URLWithString:TVProxiedImageURLString(urlString)];
+    NSArray<NSString *> *endpoints = @[
+        TVProxiedImageURLString(urlString),
+        TVDDGProxiedImageURLString(urlString)
+    ];
+    __block NSInteger remaining = (NSInteger)endpoints.count;
+    __block BOOL delivered = NO;
+    for (NSString *endpoint in endpoints) {
+        [self fetchImageAtURLString:endpoint completion:^(UIImage *image) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (delivered) {
+                    return;
+                }
+                if (image) {
+                    delivered = YES;
+                    completion(image);
+                    return;
+                }
+                remaining -= 1;
+                if (remaining <= 0) {
+                    completion(nil);
+                }
+            });
+        }];
+    }
+}
+
+- (void)fetchImageAtURLString:(NSString *)urlString completion:(void (^)(UIImage *))completion {
+    NSURL *url = [NSURL URLWithString:urlString];
     if (!url) {
         completion(nil);
         return;
