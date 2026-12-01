@@ -1,5 +1,4 @@
 #import "TVStreamCell.h"
-#import <math.h>
 #import "TVTheme.h"
 #import "TVIcons.h"
 #import "TVCommonViews.h"
@@ -7,6 +6,7 @@
 #import "TVSession.h"
 
 @interface TVStreamCell ()
+@property (nonatomic, strong) UIView *columnView;
 @property (nonatomic, strong) TVRemoteImageView *thumbnailView;
 @property (nonatomic, strong) TVAvatarView *avatarView;
 @property (nonatomic, strong) UILabel *nameLabel;
@@ -17,7 +17,6 @@
 @property (nonatomic, strong) TVPillView *offlinePill;
 @property (nonatomic, strong) UIButton *starButton;
 @property (nonatomic, strong) NSLayoutConstraint *thumbnailHeightConstraint;
-@property (nonatomic, strong) NSLayoutConstraint *thumbnailWidthConstraint;
 @property (nonatomic, copy) NSString *login;
 @end
 
@@ -30,12 +29,19 @@
         self.contentView.backgroundColor = TVColorBackground();
         self.selectionStyle = UITableViewCellSelectionStyleNone;
 
+        // Everything lives inside a column that is centered and capped at
+        // 560 pt. Keeping a real container (instead of resizing constraints
+        // in -layoutSubviews) lets UITableView size the row correctly.
+        _columnView = [[UIView alloc] initWithFrame:CGRectZero];
+        _columnView.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.contentView addSubview:_columnView];
+
         _thumbnailView = [[TVRemoteImageView alloc] initWithFrame:CGRectZero];
         _thumbnailView.translatesAutoresizingMaskIntoConstraints = NO;
         _thumbnailView.layer.cornerRadius = 10.0;
         _thumbnailView.clipsToBounds = YES;
         _thumbnailView.backgroundColor = TVColorSurfaceAlt();
-        [self.contentView addSubview:_thumbnailView];
+        [_columnView addSubview:_thumbnailView];
 
         _liveBadge = [[TVLiveBadgeView alloc] initWithText:@"В ЭФИРЕ"];
         _liveBadge.translatesAutoresizingMaskIntoConstraints = NO;
@@ -51,41 +57,53 @@
 
         _avatarView = [[TVAvatarView alloc] initWithFrame:CGRectZero];
         _avatarView.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.contentView addSubview:_avatarView];
+        [_columnView addSubview:_avatarView];
 
         _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _nameLabel.textColor = TVColorText();
         _nameLabel.font = TVFont(15.0, UIFontWeightSemibold);
         _nameLabel.numberOfLines = 1;
-        [self.contentView addSubview:_nameLabel];
+        [_columnView addSubview:_nameLabel];
 
         _starButton = [UIButton buttonWithType:UIButtonTypeCustom];
         _starButton.translatesAutoresizingMaskIntoConstraints = NO;
         _starButton.tintColor = TVColorMuted();
         [_starButton addTarget:self action:@selector(starTapped) forControlEvents:UIControlEventTouchUpInside];
-        [self.contentView addSubview:_starButton];
+        [_columnView addSubview:_starButton];
 
         _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _titleLabel.textColor = TVColorText();
         _titleLabel.font = TVFont(14.0, UIFontWeightRegular);
         _titleLabel.numberOfLines = 2;
-        [self.contentView addSubview:_titleLabel];
+        [_columnView addSubview:_titleLabel];
 
         _gameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _gameLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _gameLabel.textColor = TVColorMuted();
         _gameLabel.font = TVFont(12.0, UIFontWeightRegular);
         _gameLabel.numberOfLines = 1;
-        [self.contentView addSubview:_gameLabel];
+        [_columnView addSubview:_gameLabel];
 
-        _thumbnailHeightConstraint = [_thumbnailView.heightAnchor constraintEqualToAnchor:_thumbnailView.widthAnchor multiplier:9.0 / 16.0];
-        _thumbnailWidthConstraint = [_thumbnailView.widthAnchor constraintEqualToConstant:300.0];
+        _thumbnailHeightConstraint = [_thumbnailView.heightAnchor constraintEqualToAnchor:_thumbnailView.widthAnchor
+                                                                               multiplier:9.0 / 16.0];
+        NSLayoutConstraint *preferredWidth =
+            [_columnView.widthAnchor constraintEqualToAnchor:self.contentView.widthAnchor constant:-24.0];
+        preferredWidth.priority = UILayoutPriorityDefaultHigh;
+
         [NSLayoutConstraint activateConstraints:@[
-            [_thumbnailView.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:12.0],
-            [_thumbnailView.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
-            _thumbnailWidthConstraint,
+            [_columnView.topAnchor constraintEqualToAnchor:self.contentView.topAnchor],
+            [_columnView.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor],
+            [_columnView.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
+            [_columnView.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.contentView.leadingAnchor constant:12.0],
+            [_columnView.trailingAnchor constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor constant:-12.0],
+            [_columnView.widthAnchor constraintLessThanOrEqualToConstant:560.0],
+            preferredWidth,
+
+            [_thumbnailView.topAnchor constraintEqualToAnchor:_columnView.topAnchor constant:12.0],
+            [_thumbnailView.leadingAnchor constraintEqualToAnchor:_columnView.leadingAnchor],
+            [_thumbnailView.trailingAnchor constraintEqualToAnchor:_columnView.trailingAnchor],
             _thumbnailHeightConstraint,
 
             [_liveBadge.topAnchor constraintEqualToAnchor:_thumbnailView.topAnchor constant:8.0],
@@ -116,19 +134,10 @@
             [_gameLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:4.0],
             [_gameLabel.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
             [_gameLabel.trailingAnchor constraintEqualToAnchor:_thumbnailView.trailingAnchor],
-            [_gameLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-12.0],
+            [_gameLabel.bottomAnchor constraintEqualToAnchor:_columnView.bottomAnchor constant:-12.0],
         ]];
     }
     return self;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat available = CGRectGetWidth(self.contentView.bounds) - 24.0;
-    CGFloat width = MIN(560.0, MAX(160.0, available));
-    if (fabs(width - self.thumbnailWidthConstraint.constant) > 0.5) {
-        self.thumbnailWidthConstraint.constant = width;
-    }
 }
 
 - (void)configureWithUser:(TVUser *)user {

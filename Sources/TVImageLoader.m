@@ -224,9 +224,12 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *cache;
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *inFlight;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *degradedHosts;
 - (void)deliverImage:(nullable UIImage *)image forURL:(NSString *)urlString;
 - (void)failoverForURL:(NSString *)urlString;
 - (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
+- (BOOL)hostIsDegraded:(nullable NSString *)host;
+- (void)markHostDegraded:(nullable NSString *)host;
 @end
 
 @implementation TVImageLoader
@@ -246,6 +249,7 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
         _cache = [[NSCache alloc] init];
         _cache.countLimit = 240;
         _inFlight = [NSMutableDictionary dictionary];
+        _degradedHosts = [NSMutableDictionary dictionary];
         // The API requests already work through the shared session, so reuse the
         // exact same networking stack for images instead of a custom session.
         _session = [NSURLSession sharedSession];
@@ -298,8 +302,17 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
         return;
     }
 
+    NSString *host = url.host.lowercaseString;
+    if ([self hostIsDegraded:host]) {
+        // The CDN just failed for this host: skip the slow direct attempt and
+        // go straight to the proxy/WebKit strategies.
+        NSLog(@"[TwitchLite] image host %@ is degraded, using fallbacks for %@", host, urlString);
+        [self failoverForURL:urlString];
+        return;
+    }
+
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    request.timeoutInterval = 12.0;
+    request.timeoutInterval = 8.0;
     [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
     [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
@@ -312,6 +325,7 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
             image = [UIImage imageWithData:data];
         }
         if (image) {
+            [self clearDegradedHost:host];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self deliverImage:image forURL:urlString];
             });
@@ -321,9 +335,45 @@ NSString *TVProxiedImageURLString(NSString *urlString) {
               urlString, (long)http.statusCode, (unsigned long)data.length,
               error.localizedDescription ?: @"no error",
               error.domain ?: @"-", (long)error.code);
+        [self markHostDegraded:host];
         [self failoverForURL:urlString];
     }];
     [task resume];
+}
+
+- (BOOL)hostIsDegraded:(NSString *)host {
+    if (host.length == 0) {
+        return NO;
+    }
+    @synchronized (self.degradedHosts) {
+        NSDate *until = self.degradedHosts[host];
+        if (!until) {
+            return NO;
+        }
+        if ([[NSDate date] timeIntervalSinceDate:until] >= 0.0) {
+            [self.degradedHosts removeObjectForKey:host];
+            return NO;
+        }
+        return YES;
+    }
+}
+
+- (void)markHostDegraded:(NSString *)host {
+    if (host.length == 0) {
+        return;
+    }
+    @synchronized (self.degradedHosts) {
+        self.degradedHosts[host] = [NSDate dateWithTimeIntervalSinceNow:600.0];
+    }
+}
+
+- (void)clearDegradedHost:(NSString *)host {
+    if (host.length == 0) {
+        return;
+    }
+    @synchronized (self.degradedHosts) {
+        [self.degradedHosts removeObjectForKey:host];
+    }
 }
 
 // Runs the remaining strategies in parallel and delivers the first image that

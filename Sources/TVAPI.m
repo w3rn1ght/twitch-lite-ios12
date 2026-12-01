@@ -188,7 +188,30 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         @"query CurrentUser {"
         @"  currentUser {"
         @"    id login displayName profileImageURL(width: 300) bannerImageURL description"
-        @"    followers { totalCount } follows { totalCount } isPartner isAffiliate"
+        @"    followers { totalCount } follows { totalCount }"
+        @"  }"
+        @"}";
+    [self graphQLQuery:query variables:nil completion:^(id data, NSError *error) {
+        if (error) {
+            NSLog(@"[TwitchLite] currentUser query failed (%@), retrying without counters", error.localizedDescription);
+            [self fetchCurrentUserBasicWithCompletion:completion];
+            return;
+        }
+        NSDictionary *current = data[@"currentUser"];
+        if (![current isKindOfClass:[NSDictionary class]]) {
+            if (completion) completion(nil, nil);
+            return;
+        }
+        TVUser *user = [TVUser userFromJSON:current];
+        if (completion) completion(user, nil);
+    }];
+}
+
+- (void)fetchCurrentUserBasicWithCompletion:(void (^)(TVUser *, NSError *))completion {
+    NSString *query =
+        @"query CurrentUserBasic {"
+        @"  currentUser {"
+        @"    id login displayName profileImageURL(width: 300) bannerImageURL description"
         @"  }"
         @"}";
     [self graphQLQuery:query variables:nil completion:^(id data, NSError *error) {
@@ -201,8 +224,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
             if (completion) completion(nil, nil);
             return;
         }
-        TVUser *user = [TVUser userFromJSON:current];
-        if (completion) completion(user, nil);
+        if (completion) completion([TVUser userFromJSON:current], nil);
     }];
 }
 
@@ -350,7 +372,32 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         @"query Channel($login: String!) {"
         @"  user(login: $login) {"
         @"    id login displayName profileImageURL(width: 300) bannerImageURL description"
-        @"    followers { totalCount } isPartner isAffiliate"
+        @"    followers { totalCount }"
+        @"    stream { id title viewersCount previewImageURL(width: 640, height: 360) game { id name } }"
+        @"  }"
+        @"}";
+    [self graphQLQuery:gql variables:@{@"login": login ?: @""} completion:^(id data, NSError *error) {
+        if (error) {
+            // Twitch sometimes removes fields from the public schema; retry
+            // with the minimal set so the page still opens.
+            NSLog(@"[TwitchLite] channel query failed (%@), retrying without counters", error.localizedDescription);
+            [self fetchChannelBasicWithLogin:login completion:completion];
+            return;
+        }
+        NSDictionary *userJSON = data[@"user"];
+        if (![userJSON isKindOfClass:[NSDictionary class]]) {
+            if (completion) completion(nil, TVAPIError(@"Канал не найден."));
+            return;
+        }
+        if (completion) completion([TVUser userFromJSON:userJSON], nil);
+    }];
+}
+
+- (void)fetchChannelBasicWithLogin:(NSString *)login completion:(void (^)(TVUser *, NSError *))completion {
+    NSString *gql =
+        @"query ChannelBasic($login: String!) {"
+        @"  user(login: $login) {"
+        @"    id login displayName profileImageURL(width: 300) bannerImageURL description"
         @"    stream { id title viewersCount previewImageURL(width: 640, height: 360) game { id name } }"
         @"  }"
         @"}";
