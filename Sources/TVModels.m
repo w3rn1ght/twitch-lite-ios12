@@ -136,3 +136,31 @@ static NSDictionary *TVDictionaryValue(id value) {
 }
 
 @end
+
+@implementation TVVideo
+
++ (nullable instancetype)videoFromJSON:(NSDictionary *)json {
+    if (![json isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    TVVideo *video = [[TVVideo alloc] init];
+    video.videoID = TVStringValue(json[@"id"]);
+    video.title = TVStringValue(json[@"title"]);
+    video.thumbnailURL = TVStringValue(json[@"previewThumbnailURL"]);
+    video.views = TVIntegerValue(json[@"viewCount"]);
+    NSDictionary *game = TVDictionaryValue(json[@"game"]);
+    video.gameName = TVStringValue(game[@"name"]);
+
+    NSString *created = TVStringValue(json[@"createdAt"]);
+    if (created.length) {
+        NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
+        video.createdAt = [formatter dateFromString:created];
+    }
+    // Twitch returns a placeholder while the VOD thumbnail is generated.
+    if ([video.thumbnailURL containsString:@"/_404/"]) {
+        video.thumbnailURL = @"";
+    }
+    return video;
+}
+
+@end

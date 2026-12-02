@@ -58,4 +58,17 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+@interface TVVideo : NSObject
+
+@property (nonatomic, copy) NSString *videoID;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *thumbnailURL;
+@property (nonatomic, copy) NSString *gameName;
+@property (nonatomic, assign) NSInteger views;
+@property (nonatomic, strong, nullable) NSDate *createdAt;
+
++ (nullable instancetype)videoFromJSON:(NSDictionary *)json;
+
+@end
+
 NS_ASSUME_NONNULL_END

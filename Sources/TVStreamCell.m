@@ -150,7 +150,7 @@
         self.titleLabel.text = stream.title.length ? stream.title : @"Без названия";
         self.gameLabel.text = stream.gameName.length ? stream.gameName : @"Стрим";
         self.thumbnailView.alpha = 1.0;
-        self.thumbnailView.urlString = stream.previewURL;
+        self.thumbnailView.urlString = TVThumbnailURL(stream.previewURL);
         self.liveBadge.hidden = NO;
         self.viewersPill.hidden = NO;
         self.offlinePill.hidden = YES;
@@ -175,7 +175,7 @@
     self.titleLabel.text = stream.title.length ? stream.title : @"Без названия";
     self.gameLabel.text = stream.gameName.length ? stream.gameName : @"Стрим";
     self.thumbnailView.alpha = 1.0;
-    self.thumbnailView.urlString = stream.previewURL;
+    self.thumbnailView.urlString = TVThumbnailURL(stream.previewURL);
     self.liveBadge.hidden = NO;
     self.viewersPill.hidden = NO;
     self.offlinePill.hidden = YES;

@@ -4,25 +4,202 @@
 #import "TVIcons.h"
 #import "TVAPI.h"
 #import "TVSession.h"
-#import "TVStreamCell.h"
 #import "TVCommonViews.h"
 #import "TVImageLoader.h"
 #import "TVChannelViewController.h"
+#import "TVUserProfileViewController.h"
 
-@interface TVCategoryViewController () <UITableViewDataSource, UITableViewDelegate>
+static NSString *const TVCategoryCellIdentifier = @"stream-grid";
+static NSString *const TVCategoryHeaderIdentifier = @"category-header";
 
-@property (nonatomic, strong) TVGame *game;
-@property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, strong) TVLoadingOverlay *loadingOverlay;
-@property (nonatomic, strong) UIRefreshControl *refreshControl;
-@property (nonatomic, strong) UIView *headerView;
+#pragma mark - Grid cell
+
+@interface TVCategoryGridCell : UICollectionViewCell
+
+@property (nonatomic, strong) TVRemoteImageView *thumbnailView;
+@property (nonatomic, strong) TVLiveBadgeView *liveBadge;
+@property (nonatomic, strong) TVAvatarView *avatarView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *metaLabel;
+@property (nonatomic, strong) UIButton *starButton;
+@property (nonatomic, copy, nullable) void (^onFavoriteTapped)(void);
+@property (nonatomic, copy) NSString *login;
+
+- (void)configureWithStream:(TVStream *)stream;
+
+@end
+
+@implementation TVCategoryGridCell
+
++ (CGFloat)heightForWidth:(CGFloat)width {
+    return floor(width * 9.0 / 16.0) + 96.0;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.backgroundColor = [UIColor clearColor];
+
+        _thumbnailView = [[TVRemoteImageView alloc] initWithFrame:CGRectZero];
+        _thumbnailView.layer.cornerRadius = 10.0;
+        _thumbnailView.clipsToBounds = YES;
+        [self.contentView addSubview:_thumbnailView];
+
+        _liveBadge = [[TVLiveBadgeView alloc] initWithText:@"В ЭФИРЕ"];
+        [_thumbnailView addSubview:_liveBadge];
+
+        _avatarView = [[TVAvatarView alloc] initWithFrame:CGRectZero];
+        [self.contentView addSubview:_avatarView];
+
+        _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _nameLabel.textColor = TVColorText();
+        _nameLabel.font = TVFont(13.0, UIFontWeightSemibold);
+        _nameLabel.numberOfLines = 1;
+        [self.contentView addSubview:_nameLabel];
+
+        _starButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _starButton.tintColor = TVColorMuted();
+        [_starButton addTarget:self action:@selector(starTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:_starButton];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.textColor = TVColorMuted();
+        _titleLabel.font = TVFont(12.0, UIFontWeightRegular);
+        _titleLabel.numberOfLines = 2;
+        [self.contentView addSubview:_titleLabel];
+
+        _metaLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _metaLabel.textColor = TVColorMuted();
+        _metaLabel.font = TVFont(11.0, UIFontWeightRegular);
+        _metaLabel.numberOfLines = 1;
+        [self.contentView addSubview:_metaLabel];
+    }
+    return self;
+}
+
+- (void)configureWithStream:(TVStream *)stream {
+    TVUser *broadcaster = stream.broadcaster;
+    self.login = broadcaster.login;
+    NSString *name = broadcaster.displayName.length ? broadcaster.displayName : broadcaster.login;
+    self.nameLabel.text = name;
+    [self.avatarView setURLString:broadcaster.avatarURL displayName:name];
+    self.thumbnailView.urlString = TVThumbnailURL(stream.previewURL);
+    self.titleLabel.text = stream.title.length ? stream.title : @"Без названия";
+    self.metaLabel.text = [NSString stringWithFormat:@"%@ · %@ зрителей",
+                           stream.gameName.length ? stream.gameName : @"Стрим",
+                           TVFormatViewers(stream.viewers)];
+    [self refreshFavoriteState];
+}
+
+- (void)refreshFavoriteState {
+    BOOL favorite = [[TVSession shared] isFavorite:self.login];
+    UIImage *image = [TVIcons icon:(favorite ? TVIconStarFilled : TVIconStar)
+                             size:20.0
+                            color:(favorite ? TVColorPurpleBright() : TVColorMuted())
+                           weight:1.8];
+    [self.starButton setImage:image forState:UIControlStateNormal];
+}
+
+- (void)starTapped {
+    TVHapticLight();
+    if (self.onFavoriteTapped) {
+        self.onFavoriteTapped();
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = CGRectGetWidth(self.contentView.bounds);
+    CGFloat thumbHeight = floor(width * 9.0 / 16.0);
+
+    self.thumbnailView.frame = CGRectMake(0.0, 0.0, width, thumbHeight);
+
+    CGSize badgeSize = self.liveBadge.intrinsicContentSize;
+    self.liveBadge.frame = CGRectMake(8.0, 8.0, badgeSize.width, badgeSize.height);
+
+    CGFloat avatarSize = 26.0;
+    self.avatarView.frame = CGRectMake(0.0, thumbHeight + 9.0, avatarSize, avatarSize);
+
+    CGFloat starSize = 28.0;
+    self.starButton.frame = CGRectMake(width - starSize, thumbHeight + 6.0, starSize, starSize);
+
+    self.nameLabel.frame = CGRectMake(avatarSize + 8.0, thumbHeight + 9.0,
+                                      MAX(0.0, width - avatarSize - 8.0 - starSize), 20.0);
+    self.titleLabel.frame = CGRectMake(0.0, thumbHeight + 40.0, width, 32.0);
+    self.metaLabel.frame = CGRectMake(0.0, thumbHeight + 74.0, width, 15.0);
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.thumbnailView.urlString = nil;
+    [self.avatarView setURLString:nil displayName:nil];
+    self.nameLabel.text = nil;
+    self.titleLabel.text = nil;
+    self.metaLabel.text = nil;
+    self.onFavoriteTapped = nil;
+}
+
+@end
+
+#pragma mark - Header
+
+@interface TVCategoryHeaderView : UICollectionReusableView
 @property (nonatomic, strong) TVRemoteImageView *artView;
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic, strong) UILabel *metaLabel;
+@end
+
+@implementation TVCategoryHeaderView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = TVColorBackground();
+
+        _artView = [[TVRemoteImageView alloc] initWithFrame:CGRectZero];
+        _artView.layer.cornerRadius = 6.0;
+        _artView.clipsToBounds = YES;
+        [self addSubview:_artView];
+
+        _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _nameLabel.textColor = TVColorText();
+        _nameLabel.font = TVFont(21.0, UIFontWeightBold);
+        _nameLabel.numberOfLines = 2;
+        [self addSubview:_nameLabel];
+
+        _metaLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _metaLabel.textColor = TVColorMuted();
+        _metaLabel.font = TVFont(13.0, UIFontWeightRegular);
+        _metaLabel.numberOfLines = 2;
+        [self addSubview:_metaLabel];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = CGRectGetWidth(self.bounds);
+    self.artView.frame = CGRectMake(16.0, 12.0, 64.0, 86.0);
+    self.nameLabel.frame = CGRectMake(92.0, 18.0, MAX(0.0, width - 108.0), 50.0);
+    self.metaLabel.frame = CGRectMake(92.0, 72.0, MAX(0.0, width - 108.0), 34.0);
+}
+
+@end
+
+#pragma mark - Controller
+
+@interface TVCategoryViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+
+@property (nonatomic, strong) TVGame *game;
+@property (nonatomic, strong) UICollectionView *collectionView;
+@property (nonatomic, strong) UICollectionViewFlowLayout *layout;
+@property (nonatomic, strong) TVLoadingOverlay *loadingOverlay;
+@property (nonatomic, strong) UIRefreshControl *refreshControl;
 @property (nonatomic, strong) NSArray<TVStream *> *streams;
 @property (nonatomic, assign) BOOL loading;
 @property (nonatomic, assign) BOOL hasLoaded;
-@property (nonatomic, assign) CGFloat laidOutWidth;
 
 @end
 
@@ -52,8 +229,7 @@
                                         target:self
                                         action:@selector(refreshTapped)];
 
-    [self buildHeader];
-    [self buildTable];
+    [self buildCollection];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(favoritesChanged:)
@@ -76,72 +252,38 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGFloat width = CGRectGetWidth(self.view.bounds);
-    if (fabs(width - self.laidOutWidth) > 0.5) {
-        [self layoutHeaderForWidth:width];
-        self.tableView.tableHeaderView = self.headerView;
-    }
-    if (self.tableView.backgroundView) {
-        self.tableView.backgroundView.frame = self.tableView.bounds;
+    [self updateLayoutForWidth:CGRectGetWidth(self.view.bounds)];
+    if (self.collectionView.backgroundView) {
+        self.collectionView.backgroundView.frame = self.collectionView.bounds;
     }
 }
 
 #pragma mark - UI
 
-- (void)buildHeader {
-    self.headerView = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(self.view.bounds), 112.0)];
-    self.headerView.backgroundColor = TVColorBackground();
+- (void)buildCollection {
+    self.layout = [[UICollectionViewFlowLayout alloc] init];
+    self.layout.minimumInteritemSpacing = 12.0;
+    self.layout.minimumLineSpacing = 18.0;
+    self.layout.sectionInset = UIEdgeInsetsMake(6.0, 12.0, 24.0, 12.0);
+    self.layout.headerReferenceSize = CGSizeMake(CGRectGetWidth(self.view.bounds), 112.0);
 
-    self.artView = [[TVRemoteImageView alloc] initWithFrame:CGRectZero];
-    self.artView.layer.cornerRadius = 6.0;
-    self.artView.clipsToBounds = YES;
-    [self.headerView addSubview:self.artView];
-
-    self.nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.nameLabel.textColor = TVColorText();
-    self.nameLabel.font = TVFont(21.0, UIFontWeightBold);
-    self.nameLabel.numberOfLines = 2;
-    [self.headerView addSubview:self.nameLabel];
-
-    self.metaLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.metaLabel.textColor = TVColorMuted();
-    self.metaLabel.font = TVFont(13.0, UIFontWeightRegular);
-    self.metaLabel.numberOfLines = 2;
-    [self.headerView addSubview:self.metaLabel];
-
-    self.artView.urlString = self.game.boxArtURL;
-    self.nameLabel.text = self.game.displayName.length ? self.game.displayName : self.game.name;
-    self.metaLabel.text = @"Загружаем стримы…";
-
-    [self layoutHeaderForWidth:CGRectGetWidth(self.view.bounds)];
-}
-
-- (void)layoutHeaderForWidth:(CGFloat)width {
-    self.laidOutWidth = width;
-    self.headerView.frame = CGRectMake(0.0, 0.0, width, 112.0);
-    self.artView.frame = CGRectMake(16.0, 12.0, 64.0, 86.0);
-    self.nameLabel.frame = CGRectMake(92.0, 18.0, width - 108.0, 50.0);
-    self.metaLabel.frame = CGRectMake(92.0, 72.0, width - 108.0, 34.0);
-}
-
-- (void)buildTable {
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
-    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
-    TVStyleTableView(self.tableView);
-    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 280.0;
-    self.tableView.contentInset = UIEdgeInsetsMake(0.0, 0.0, 16.0, 0.0);
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    self.tableView.tableHeaderView = self.headerView;
-    [self.tableView registerClass:[TVStreamCell class] forCellReuseIdentifier:@"stream"];
-    [self.view addSubview:self.tableView];
+    self.collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:self.layout];
+    self.collectionView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.collectionView.backgroundColor = TVColorBackground();
+    self.collectionView.alwaysBounceVertical = YES;
+    self.collectionView.dataSource = self;
+    self.collectionView.delegate = self;
+    self.collectionView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    [self.collectionView registerClass:[TVCategoryGridCell class] forCellWithReuseIdentifier:TVCategoryCellIdentifier];
+    [self.collectionView registerClass:[TVCategoryHeaderView class]
+            forSupplementaryViewOfKind:UICollectionElementKindSectionHeader
+                   withReuseIdentifier:TVCategoryHeaderIdentifier];
+    [self.view addSubview:self.collectionView];
 
     self.refreshControl = [[UIRefreshControl alloc] init];
     self.refreshControl.tintColor = TVColorMuted();
     [self.refreshControl addTarget:self action:@selector(refreshTapped) forControlEvents:UIControlEventValueChanged];
-    self.tableView.refreshControl = self.refreshControl;
+    [self.collectionView addSubview:self.refreshControl];
 
     self.loadingOverlay = [[TVLoadingOverlay alloc] initWithFrame:CGRectZero];
     self.loadingOverlay.translatesAutoresizingMaskIntoConstraints = NO;
@@ -149,16 +291,33 @@
     [self.view addSubview:self.loadingOverlay];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.tableView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.collectionView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
         [self.loadingOverlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [self.loadingOverlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.loadingOverlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.loadingOverlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
+}
+
+- (void)updateLayoutForWidth:(CGFloat)width {
+    if (width <= 0.0) {
+        return;
+    }
+    UIEdgeInsets inset = self.layout.sectionInset;
+    CGFloat available = width - inset.left - inset.right - self.layout.minimumInteritemSpacing;
+    CGFloat itemWidth = floor(available / 2.0);
+    CGFloat itemHeight = [TVCategoryGridCell heightForWidth:itemWidth];
+    CGSize newSize = CGSizeMake(itemWidth, itemHeight);
+    if (CGSizeEqualToSize(self.layout.itemSize, newSize)) {
+        return;
+    }
+    self.layout.itemSize = newSize;
+    self.layout.headerReferenceSize = CGSizeMake(width, 112.0);
+    [self.layout invalidateLayout];
 }
 
 #pragma mark - Data
@@ -202,17 +361,7 @@
 
 - (void)applyStreams:(NSArray<TVStream *> *)streams {
     self.streams = streams ?: @[];
-    NSInteger totalViewers = 0;
-    for (TVStream *stream in self.streams) {
-        totalViewers += stream.viewers;
-    }
-    if (self.streams.count > 0) {
-        self.metaLabel.text = [NSString stringWithFormat:@"%ld стримов · %@ зрителей",
-                               (long)self.streams.count, TVFormatViewers(totalViewers)];
-    } else {
-        self.metaLabel.text = @"Сейчас нет активных стримов";
-    }
-    [self.tableView reloadData];
+    [self.collectionView reloadData];
 
     if (self.streams.count == 0) {
         __weak typeof(self) weakSelf = self;
@@ -224,7 +373,7 @@
             [strongSelf loadStreams];
         }];
     } else {
-        self.tableView.backgroundView = nil;
+        self.collectionView.backgroundView = nil;
     }
 }
 
@@ -252,55 +401,61 @@
                                                            subtitle:subtitle
                                                         actionTitle:actionTitle];
     empty.actionBlock = action;
-    self.tableView.backgroundView = empty;
+    self.collectionView.backgroundView = empty;
 }
 
 - (void)favoritesChanged:(NSNotification *)notification {
-    [self.tableView reloadData];
+    [self.collectionView reloadData];
 }
 
-#pragma mark - UITableView
+#pragma mark - UICollectionView
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
     return (NSInteger)self.streams.count;
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    TVStream *stream = self.streams[(NSUInteger)indexPath.row];
-    TVStreamCell *cell = [tableView dequeueReusableCellWithIdentifier:@"stream" forIndexPath:indexPath];
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView
+                  cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    TVStream *stream = self.streams[(NSUInteger)indexPath.item];
+    TVCategoryGridCell *cell =
+        [collectionView dequeueReusableCellWithReuseIdentifier:TVCategoryCellIdentifier forIndexPath:indexPath];
     [cell configureWithStream:stream];
     __weak typeof(self) weakSelf = self;
     cell.onFavoriteTapped = ^{
         __strong typeof(self) strongSelf = weakSelf;
         [[TVSession shared] toggleFavorite:stream.broadcaster.login];
-        [strongSelf.tableView reloadData];
+        [strongSelf.collectionView reloadData];
     };
     return cell;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return UITableViewAutomaticDimension;
-}
+- (UICollectionReusableView *)collectionView:(UICollectionView *)collectionView
+           viewForSupplementaryElementOfKind:(NSString *)kind
+                                 atIndexPath:(NSIndexPath *)indexPath {
+    TVCategoryHeaderView *header =
+        [collectionView dequeueReusableSupplementaryViewOfKind:kind
+                                           withReuseIdentifier:TVCategoryHeaderIdentifier
+                                                  forIndexPath:indexPath];
+    header.artView.urlString = self.game.boxArtURL;
+    header.nameLabel.text = self.game.displayName.length ? self.game.displayName : self.game.name;
 
-- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(tableView.bounds), 38.0)];
-    header.backgroundColor = TVColorBackground();
-
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 12.0, CGRectGetWidth(tableView.bounds) - 32.0, 18.0)];
-    label.textColor = TVColorMuted();
-    label.font = TVFont(11.0, UIFontWeightBold);
-    label.text = [NSString stringWithFormat:@"В ЭФИРЕ · %ld", (long)self.streams.count];
-    [header addSubview:label];
+    if (self.streams.count > 0) {
+        NSInteger totalViewers = 0;
+        for (TVStream *stream in self.streams) {
+            totalViewers += stream.viewers;
+        }
+        header.metaLabel.text = [NSString stringWithFormat:@"%ld стримов · %@ зрителей",
+                                 (long)self.streams.count, TVFormatViewers(totalViewers)];
+    } else if (self.loading) {
+        header.metaLabel.text = @"Загружаем стримы…";
+    } else {
+        header.metaLabel.text = @"Сейчас нет активных стримов";
+    }
     return header;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    return 38.0;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    TVStream *stream = self.streams[(NSUInteger)indexPath.row];
+- (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    TVStream *stream = self.streams[(NSUInteger)indexPath.item];
     NSString *login = stream.broadcaster.login;
     if (login.length == 0) {
         return;

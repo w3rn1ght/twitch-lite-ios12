@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface TVChatMessageCell : UITableViewCell
 
 @property (nonatomic, copy, nullable) void (^onNeedsReload)(void);
+@property (nonatomic, copy, nullable) void (^onUserTapped)(NSString *login);
 
 - (void)configureWithMessage:(TVChatMessage *)message currentUser:(nullable NSString *)currentUser;
 

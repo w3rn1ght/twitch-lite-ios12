@@ -1,8 +1,12 @@
 #!/bin/sh
+# Never fail the dpkg transaction while removing the package.
 set +e
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/usr/local/sbin"
 
-if command -v uicache >/dev/null 2>&1; then
-    uicache -p /Applications/TwitchLite.app >/dev/null 2>&1
+if [ -x /usr/bin/uicache ]; then
+    /usr/bin/uicache -a >/dev/null 2>&1
+elif command -v uicache >/dev/null 2>&1; then
+    uicache -a >/dev/null 2>&1
 fi
 
 exit 0

@@ -6,6 +6,7 @@
 #import "TVCommonViews.h"
 #import "TVSession.h"
 #import "TVLoginViewController.h"
+#import "TVUserProfileViewController.h"
 
 @interface TVChatViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, TVChatConnectionDelegate>
 @property (nonatomic, copy) NSString *channelLogin;
@@ -129,6 +130,12 @@
     [self.tableView registerClass:[TVChatMessageCell class] forCellReuseIdentifier:@"message"];
     [self.tableView registerClass:[TVSystemMessageCell class] forCellReuseIdentifier:@"system"];
     [self.view addSubview:self.tableView];
+
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
+    longPress.minimumPressDuration = 0.4;
+    longPress.cancelsTouchesInView = NO;
+    [self.tableView addGestureRecognizer:longPress];
 
     self.unreadButton = [UIButton buttonWithType:UIButtonTypeCustom];
     self.unreadButton.backgroundColor = TVColorPurple();
@@ -351,6 +358,77 @@
     [self scrollToBottomAnimated:YES];
 }
 
+#pragma mark - Message actions
+
+- (void)openProfileForLogin:(NSString *)login {
+    if (login.length == 0) {
+        return;
+    }
+    TVUserProfileViewController *profile = [[TVUserProfileViewController alloc] initWithLogin:login];
+    if (self.navigationController) {
+        [self.navigationController pushViewController:profile animated:YES];
+    } else {
+        [self presentViewController:profile animated:YES completion:nil];
+    }
+}
+
+- (void)replyToMessage:(TVChatMessage *)message {
+    if (![TVSession shared].isLoggedIn) {
+        [self presentLogin];
+        return;
+    }
+    self.textField.text = [NSString stringWithFormat:@"@%@ ", message.login];
+    [self.textField becomeFirstResponder];
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) {
+        return;
+    }
+    CGPoint point = [gesture locationInView:self.tableView];
+    NSIndexPath *indexPath = [self.tableView indexPathForRowAtPoint:point];
+    if (!indexPath || indexPath.row < 0 || (NSUInteger)indexPath.row >= self.messages.count) {
+        return;
+    }
+    TVChatMessage *message = self.messages[(NSUInteger)indexPath.row];
+    if (message.isSystem || message.login.length == 0) {
+        return;
+    }
+
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:message.displayName
+                                            message:message.text
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Ответить"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction *action) {
+        __strong typeof(self) strongSelf = weakSelf;
+        [strongSelf replyToMessage:message];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Открыть профиль"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction *action) {
+        __strong typeof(self) strongSelf = weakSelf;
+        [strongSelf openProfileForLogin:message.login];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Скопировать текст"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction *action) {
+        [UIPasteboard generalPasteboard].string = message.text ?: @"";
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Отмена"
+                                             style:UIAlertActionStyleCancel
+                                           handler:nil]];
+
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
+    sheet.popoverPresentationController.sourceView = cell ?: self.tableView;
+    sheet.popoverPresentationController.sourceRect = cell ? cell.bounds
+                                                          : CGRectMake(point.x, point.y, 1.0, 1.0);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
 #pragma mark - Messages
 
 - (BOOL)isNearBottom {
@@ -433,6 +511,10 @@
     cell.onNeedsReload = ^{
         __strong typeof(self) strongSelf = weakSelf;
         [strongSelf reloadMessage:message];
+    };
+    cell.onUserTapped = ^(NSString *login) {
+        __strong typeof(self) strongSelf = weakSelf;
+        [strongSelf openProfileForLogin:login];
     };
     return cell;
 }

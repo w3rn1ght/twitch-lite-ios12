@@ -326,7 +326,7 @@
     NSString *name = broadcaster.displayName.length ? broadcaster.displayName : broadcaster.login;
     self.nameLabel.text = name;
     [self.avatarView setURLString:broadcaster.avatarURL displayName:name];
-    self.thumbnailView.urlString = stream.previewURL;
+    self.thumbnailView.urlString = TVThumbnailURL(stream.previewURL);
     self.titleLabel.text = stream.title.length ? stream.title : @"Без названия";
     self.categoryLabel.text = stream.gameName.length ? stream.gameName : @"Стрим";
     [self.viewersPill setText:TVFormatViewers(stream.viewers)];

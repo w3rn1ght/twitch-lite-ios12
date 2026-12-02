@@ -45,11 +45,25 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
     if (urlString.length == 0) {
         return urlString;
     }
-    NSString *encoded = TVProxyEncodedSource(urlString);
+    // DuckDuckGo rejects a source URL whose slashes/colon are left as-is, so
+    // encode it completely (unlike wsrv.nl, which is happy either way).
+    NSCharacterSet *allowed =
+        [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
+    NSString *encoded = [urlString stringByAddingPercentEncodingWithAllowedCharacters:allowed];
     if (encoded.length == 0) {
         return urlString;
     }
     return [NSString stringWithFormat:@"https://external-content.duckduckgo.com/iu/?u=%@", encoded];
+}
+
+NSString *TVThumbnailURL(NSString *urlString) {
+    if (urlString.length == 0) {
+        return urlString;
+    }
+    NSString *small = [urlString stringByReplacingOccurrencesOfString:@"-640x360.jpg"
+                                                           withString:@"-320x180.jpg"];
+    return small.length ? small : urlString;
 }
 
 #pragma mark - WebKit fallback
@@ -242,10 +256,14 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *inFlight;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *degradedHosts;
 @property (nonatomic, strong) NSMutableSet<NSString *> *failoverURLs;
+@property (nonatomic, strong) NSMutableArray<void (^)(void)> *pendingOperations;
+@property (nonatomic, assign) NSInteger activeOperations;
 - (void)deliverImage:(nullable UIImage *)image forURL:(NSString *)urlString;
 - (void)failoverForURL:(NSString *)urlString;
 - (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
 - (void)fetchImageAtURLString:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
+- (void)runLimited:(void (^)(void (^done)(void)))operation;
+- (void)pumpOperations;
 - (BOOL)hostIsDegraded:(nullable NSString *)host;
 - (void)markHostDegraded:(nullable NSString *)host;
 @end
@@ -269,6 +287,7 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
         _inFlight = [NSMutableDictionary dictionary];
         _degradedHosts = [NSMutableDictionary dictionary];
         _failoverURLs = [NSMutableSet set];
+        _pendingOperations = [NSMutableArray array];
         // The API requests already work through the shared session, so reuse the
         // exact same networking stack for images instead of a custom session.
         _session = [NSURLSession sharedSession];
@@ -289,6 +308,12 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
 
 - (void)loadImageURL:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion {
     if (completion == nil) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self loadImageURL:urlString completion:completion];
+        });
         return;
     }
     if (urlString.length == 0) {
@@ -321,53 +346,101 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
         return;
     }
 
-    NSString *host = url.host.lowercaseString;
-    if ([self hostIsDegraded:host]) {
-        // The CDN just failed for this host: skip the slow direct attempt and
-        // go straight to the proxy/WebKit strategies.
-        NSLog(@"[TwitchLite] image host %@ is degraded, using fallbacks for %@", host, urlString);
-        [self failoverForURL:urlString];
-        return;
-    }
+    // Host-level circuit breakers did more harm than good on slow VPN links:
+    // one timed-out thumbnail used to push every later image to the proxies.
+    // Always try the CDN directly; the parallel fallbacks below still kick in
+    // when it is really unreachable.
 
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    request.timeoutInterval = 8.0;
-    [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
-    [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
-    [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
-    [request setValue:@"image/jpeg,image/png,image/*;q=0.8" forHTTPHeaderField:@"Accept"];
-    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
-                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-        UIImage *image = nil;
-        if (data.length > 0 && error == nil && (http == nil || (http.statusCode >= 200 && http.statusCode < 300))) {
-            image = [UIImage imageWithData:data];
-        }
-        if (image) {
-            [self clearDegradedHost:host];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self deliverImage:image forURL:urlString];
-            });
+    __weak typeof(self) weakSelf = self;
+    [self runLimited:^(void (^done)(void)) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) {
+            done();
             return;
         }
-        NSLog(@"[TwitchLite] image load failed %@ (http %ld, %lu bytes, %@ [%@ %ld]); trying fallbacks",
-              urlString, (long)http.statusCode, (unsigned long)data.length,
-              error.localizedDescription ?: @"no error",
-              error.domain ?: @"-", (long)error.code);
-        [self markHostDegraded:host];
-        [self failoverForURL:urlString];
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+        request.timeoutInterval = 10.0;
+        [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
+        [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
+        [request setValue:@"image/jpeg,image/png,image/*;q=0.8" forHTTPHeaderField:@"Accept"];
+        NSURLSessionDataTask *task = [strongSelf.session dataTaskWithRequest:request
+                                                      completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            done();
+            NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+            UIImage *image = nil;
+            if (data.length > 0 && error == nil && (http == nil || (http.statusCode >= 200 && http.statusCode < 300))) {
+                image = [UIImage imageWithData:data];
+            }
+            if (image) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [strongSelf deliverImage:image forURL:urlString];
+                });
+                return;
+            }
+            NSLog(@"[TwitchLite] image load failed %@ (http %ld, %lu bytes, %@ [%@ %ld]); trying fallbacks",
+                  urlString, (long)http.statusCode, (unsigned long)data.length,
+                  error.localizedDescription ?: @"no error",
+                  error.domain ?: @"-", (long)error.code);
+            [strongSelf failoverForURL:urlString];
+        }];
+        [task resume];
     }];
-    [task resume];
 
     // Do not make the user wait for the full timeout when the CDN is filtered:
     // start the proxy/WebKit strategies in parallel after a short head start.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.inFlight[urlString] == nil) {
             return;
         }
         NSLog(@"[TwitchLite] image direct request is slow, racing fallbacks for %@", urlString);
         [self failoverForURL:urlString];
     });
+}
+
+// Image downloads are limited to a few at a time: a VPN or a throttled mobile
+// link otherwise collapses under dozens of parallel requests, and the Twitch
+// CDN starts answering them with timeouts.
+- (void)runLimited:(void (^)(void (^done)(void)))operation {
+    if (operation == nil) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        // The gate's counters and queue are main-thread state. Fallback
+        // strategies can be started from NSURLSession completion handlers, so
+        // hop to the main queue instead of corrupting the counters.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self runLimited:operation];
+        });
+        return;
+    }
+    void (^start)(void) = ^{
+        self.activeOperations += 1;
+        __block BOOL finished = NO;
+        void (^done)(void) = ^{
+            if (finished) {
+                return;
+            }
+            finished = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.activeOperations -= 1;
+                [self pumpOperations];
+            });
+        };
+        operation(done);
+    };
+    if (self.activeOperations < 6) {
+        start();
+    } else {
+        [self.pendingOperations addObject:[start copy]];
+    }
+}
+
+- (void)pumpOperations {
+    while (self.activeOperations < 6 && self.pendingOperations.count > 0) {
+        void (^start)(void) = self.pendingOperations.firstObject;
+        [self.pendingOperations removeObjectAtIndex:0];
+        start();
+    }
 }
 
 - (BOOL)hostIsDegraded:(NSString *)host {
@@ -410,6 +483,12 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
 // blocked) and the hidden WKWebView fetch (works when only the app's TLS stack
 // is affected).
 - (void)failoverForURL:(NSString *)urlString {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self failoverForURL:urlString];
+        });
+        return;
+    }
     @synchronized (self.failoverURLs) {
         if ([self.failoverURLs containsObject:urlString]) {
             return;
@@ -433,6 +512,17 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
         finished = YES;
         @synchronized (strongSelf.failoverURLs) {
             [strongSelf.failoverURLs removeObject:urlString];
+        }
+        if (!image && [urlString containsString:@"-320x180.jpg"]) {
+            // Twitch occasionally has no 320px variant while the 640px one is
+            // fine. Retry the larger file before reporting a failure.
+            NSString *larger = [urlString stringByReplacingOccurrencesOfString:@"-320x180.jpg"
+                                                                   withString:@"-640x360.jpg"];
+            NSLog(@"[TwitchLite] 320px thumbnail failed, retrying 640px for %@", urlString);
+            [strongSelf loadImageURL:larger completion:^(UIImage *bigImage) {
+                [strongSelf deliverImage:bigImage forURL:urlString];
+            }];
+            return;
         }
         [strongSelf deliverImage:image forURL:urlString];
     };
@@ -503,8 +593,11 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
         completion(nil);
         return;
     }
+    // Proxy requests are not put behind the direct-download gate: they exist to
+    // rescue images whose direct request is slow or blocked, so they must be
+    // able to start immediately when the race timer fires.
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    request.timeoutInterval = 25.0;
+    request.timeoutInterval = 20.0;
     [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"image/jpeg,image/png,image/*;q=0.8" forHTTPHeaderField:@"Accept"];
     NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request

@@ -44,6 +44,9 @@ static NSString *TVEncodeQueryValue(NSString *value) {
 // Client ID that last worked with the current token (web or device flow).
 @property (nonatomic, copy, nullable) NSString *clientIDOverride;
 
+// Fallback query used when Twitch drops fields from the public schema.
+- (void)fetchChannelBasicWithLogin:(NSString *)login completion:(void (^)(TVUser *, NSError *))completion;
+
 @end
 
 @implementation TVAPI
@@ -163,6 +166,16 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         NSDictionary *dict = (NSDictionary *)json;
         id dataObject = dict[@"data"];
         NSArray *errors = [dict[@"errors"] isKindOfClass:[NSArray class]] ? dict[@"errors"] : @[];
+        if ([dataObject isKindOfClass:[NSDictionary class]] && [(NSDictionary *)dataObject count] == 0 && errors.count == 0) {
+            // Twitch occasionally answers HTTP 200 with an empty data object
+            // when the request is throttled. Treat it as a retryable error so
+            // callers can fall back to a lighter query instead of showing
+            // "not found".
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, TVAPIError(@"Twitch вернул пустой ответ. Попробуйте ещё раз."));
+            });
+            return;
+        }
         if (dataObject && dataObject != [NSNull null]) {
             if (errors.count) {
                 NSLog(@"[TwitchLite] GraphQL partial errors: %@", errors);
@@ -386,7 +399,8 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         }
         NSDictionary *userJSON = data[@"user"];
         if (![userJSON isKindOfClass:[NSDictionary class]]) {
-            if (completion) completion(nil, TVAPIError(@"Канал не найден."));
+            NSLog(@"[TwitchLite] channel query returned no user for %@, retrying with minimal fields", login);
+            [self fetchChannelBasicWithLogin:login completion:completion];
             return;
         }
         if (completion) completion([TVUser userFromJSON:userJSON], nil);
@@ -474,6 +488,42 @@ static NSString *TVEncodeQueryValue(NSString *value) {
             }
         }
         if (completion) completion(streams, nil);
+    }];
+}
+
+- (void)fetchChannelVideosWithLogin:(NSString *)login completion:(void (^)(NSArray<TVVideo *> *, NSError *))completion {
+    if (login.length == 0) {
+        if (completion) completion(nil, TVAPIError(@"Канал не указан."));
+        return;
+    }
+    NSString *gql =
+        @"query ChannelVideos($login: String!) {"
+        @"  user(login: $login) {"
+        @"    videos(first: 24, type: ARCHIVE, sort: TIME) {"
+        @"      edges {"
+        @"        node {"
+        @"          id title createdAt viewCount"
+        @"          previewThumbnailURL(width: 640, height: 360)"
+        @"          game { name }"
+        @"        }"
+        @"      }"
+        @"    }"
+        @"  }"
+        @"}";
+    [self graphQLQuery:gql variables:@{@"login": login} completion:^(id data, NSError *error) {
+        if (error) {
+            if (completion) completion(nil, error);
+            return;
+        }
+        NSDictionary *user = data[@"user"];
+        NSMutableArray<TVVideo *> *videos = [NSMutableArray array];
+        for (id edge in TVEdges(user[@"videos"])) {
+            TVVideo *video = [TVVideo videoFromJSON:TVNodeFromEdge(edge)];
+            if (video.videoID.length) {
+                [videos addObject:video];
+            }
+        }
+        if (completion) completion(videos, nil);
     }];
 }
 

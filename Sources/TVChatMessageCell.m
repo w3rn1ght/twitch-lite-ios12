@@ -61,11 +61,13 @@ static UIImage *TVBadgeImage(NSString *badgeName) {
     return image;
 }
 
-@interface TVChatMessageCell ()
-@property (nonatomic, strong) UILabel *messageLabel;
+@interface TVChatMessageCell () <UITextViewDelegate>
+
+@property (nonatomic, strong) UITextView *messageLabel;
 @property (nonatomic, strong) TVChatMessage *message;
 @property (nonatomic, copy, nullable) NSString *currentUser;
 @property (nonatomic, strong) NSMutableSet<NSString *> *loadingEmotes;
+
 @end
 
 @implementation TVChatMessageCell
@@ -77,11 +79,17 @@ static UIImage *TVBadgeImage(NSString *badgeName) {
         self.contentView.backgroundColor = [UIColor clearColor];
         self.selectionStyle = UITableViewCellSelectionStyleNone;
 
-        _messageLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _messageLabel = [[UITextView alloc] initWithFrame:CGRectZero];
         _messageLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _messageLabel.numberOfLines = 0;
-        _messageLabel.lineBreakMode = NSLineBreakByWordWrapping;
-        _messageLabel.userInteractionEnabled = NO;
+        _messageLabel.backgroundColor = [UIColor clearColor];
+        _messageLabel.scrollEnabled = NO;
+        _messageLabel.editable = NO;
+        _messageLabel.selectable = YES;
+        _messageLabel.delegate = self;
+        _messageLabel.textContainerInset = UIEdgeInsetsZero;
+        _messageLabel.textContainer.lineFragmentPadding = 0.0;
+        _messageLabel.linkTextAttributes = @{};
+        _messageLabel.userInteractionEnabled = YES;
         [self.contentView addSubview:_messageLabel];
         [NSLayoutConstraint activateConstraints:@[
             [_messageLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4.0],
@@ -134,11 +142,16 @@ static UIImage *TVBadgeImage(NSString *badgeName) {
     }
 
     UIColor *nameColor = TVColorFromHex(message.colorHex) ?: TVColorForName(message.displayName);
-    NSDictionary *nameAttributes = @{
+    NSMutableDictionary *nameAttributes = [@{
         NSFontAttributeName: TVFont(14.0, UIFontWeightSemibold),
         NSForegroundColorAttributeName: nameColor,
         NSParagraphStyleAttributeName: paragraph,
-    };
+    } mutableCopy];
+    if (message.login.length) {
+        // Tapping the nickname opens the full profile (see the delegate below).
+        nameAttributes[NSLinkAttributeName] =
+            [NSURL URLWithString:[NSString stringWithFormat:@"twitch-user://%@", message.login]];
+    }
     [result appendAttributedString:[[NSAttributedString alloc] initWithString:message.displayName attributes:nameAttributes]];
     if (message.isAction) {
         [result appendAttributedString:[[NSAttributedString alloc] initWithString:@" " attributes:baseAttributes]];
@@ -195,11 +208,26 @@ static UIImage *TVBadgeImage(NSString *badgeName) {
         : [UIColor clearColor];
 }
 
+- (BOOL)textView:(UITextView *)textView
+    shouldInteractWithURL:(NSURL *)URL
+                  inRange:(NSRange)characterRange
+              interaction:(UITextItemInteraction)interaction {
+    if ([URL.scheme isEqualToString:@"twitch-user"]) {
+        NSString *login = URL.host.length ? URL.host : URL.lastPathComponent;
+        if (login.length && self.onUserTapped) {
+            self.onUserTapped(login);
+        }
+        return NO;
+    }
+    return YES;
+}
+
 - (void)prepareForReuse {
     [super prepareForReuse];
     self.message = nil;
     self.currentUser = nil;
     self.onNeedsReload = nil;
+    self.onUserTapped = nil;
     self.messageLabel.attributedText = nil;
     self.contentView.backgroundColor = [UIColor clearColor];
     [self.loadingEmotes removeAllObjects];

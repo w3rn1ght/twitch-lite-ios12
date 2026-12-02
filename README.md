@@ -29,14 +29,19 @@ Twitch (`#0e0e10`, `#18181b`, `#9147ff`).
   `NSUserDefaults`), тоже с разделением на live/offline.
 - **Профиль** — аватар, баннер, описание, счётчики, обновление данных, выход из
   аккаунта и ссылки на разделы приложения.
+- **Полный профиль канала** — баннер, аватар, описание, число подписчиков, статус
+  партнёра, текущий стрим и последние записи трансляций. Открывается с экрана
+  канала (иконка человека или тап по шапке), из чата по нику и из карточки
+  стрима. Записи открываются на Twitch в `SFSafariViewController`.
 - **Просмотр стримов** — HLS через `AVPlayer`: получение playback-токена,
   сборка `usher.ttvnw.net` m3u8, пауза, mute, полноэкранный режим через
   `AVPlayerViewController`, избранное и «поделиться» прямо с экрана канала.
 - **Рабочий чат** — IRC-over-WebSocket (`wss://irc-ws.chat.twitch.tv:443`) поверх
   скрытого `WKWebView`, с бейджами, цветами ников, emotes, рендером
   `/me`-сообщений, отправкой сообщений (включая кириллицу) и
-  автопереподключением.
-- **Страницы категорий** — список стримов выбранной игры с шапкой-артом.
+  автопереподключением. Ник открывает профиль, долгое нажатие на сообщение —
+  «Ответить», «Открыть профиль», «Скопировать текст».
+- **Страницы категорий** — сетка по два стрима в ряд с шапкой-артом.
 
 ## Требования
 
@@ -54,7 +59,7 @@ export THEOS_MAKE_PATH=$THEOS/makefiles
 make package FINALPACKAGE=1
 ```
 
-Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.2.3_iphoneos-arm.deb`.
+Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.3.0_iphoneos-arm.deb`.
 
 Скрипт-обёртка (выставляет права на maintainer-скрипты и запускает сборку):
 
@@ -66,7 +71,7 @@ make package FINALPACKAGE=1
 
 В репозитории есть workflow `.github/workflows/build.yml`: он поднимает
 macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` и складывает его в
-артефакты. При пуше тега вида `v1.2.3` пакет автоматически прикрепляется к
+артефакты. При пуше тега вида `v1.3.0` пакет автоматически прикрепляется к
 релизу.
 
 Запуск вручную: **Actions → Build Twitch Lite → Run workflow**.
@@ -76,11 +81,14 @@ macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` 
 ```sh
 scp packages/*.deb root@<ipadress>:/var/root/
 ssh root@<ipadress>
-dpkg -i /var/root/com.w3rn1ght.twitchlite_1.2.3_iphoneos-arm.deb
+dpkg -i /var/root/com.w3rn1ght.twitchlite_1.3.0_iphoneos-arm.deb
 ```
 
-`postinst` сам вызывает `uicache` и `sbreload`, иконка появляется на домашнем
-экране. Удаление — обычным `dpkg -r com.w3rn1ght.twitchlite`.
+`postinst` только обновляет кэш иконок (`uicache`) и всегда завершается успешно,
+поэтому установка не оставляет пакет в состоянии «half-configured». SpringBoard
+скрипт не перезапускает: если иконка не появилась сразу, выполните
+`uicache -a` или сделайте respring вручную. Удаление — обычным
+`dpkg -r com.w3rn1ght.twitchlite`.
 
 ## Вход в аккаунт
 
@@ -130,12 +138,13 @@ CDN для аватара, обложки и настоящего превью �
 Если CDN отвечает ошибкой, картинки блокирует сеть или VPN, а не приложение.
 
 Загрузчик изображений сначала идёт через `NSURLSession` с браузерным
-`User-Agent` и `Referer`. Если ответа нет дольше 2,5 секунды, параллельно
+`User-Agent` и `Referer`. Если ответа нет дольше 3 секунд, параллельно
 запускаются три резервных способа: два публичных image-proxy (`wsrv.nl` и
 `external-content.duckduckgo.com`) и загрузка через `WKWebView` (сеть WebKit).
 Первый успешный результат попадает в кэш. Прокси помогают, когда домен
 `static-cdn.jtvnw.net` блокируется провайдером или VPN, а два разных прокси
-страхуют друг друга, если один из них недоступен.
+страхуют друг друга, если один из них недоступен. Одновременно выполняется не
+больше шести загрузок, чтобы не перегружать VPN и мобильную сеть.
 
 Профиль → **Прокси картинок** отключает или включает резервный прокси,
 **Сбросить кэш картинок** очищает кэш.
@@ -152,7 +161,7 @@ Sources/
 ├── TVQRLoginViewController.*        вход по QR-коду (OAuth device flow)
 ├── TVTheme.*                        палитра, шрифты, форматирование чисел, стили
 ├── TVIcons.*                        иконки, нарисованные кодом (template images)
-├── TVModels.*                       TVUser / TVStream / TVGame / TVSearchResults
+├── TVModels.*                       TVUser / TVStream / TVGame / TVVideo / TVSearchResults
 ├── TVSession.*                      состояние логина, Keychain, избранное
 ├── TVAPI.*                          GraphQL-запросы и сборка playback-URL
 ├── TVImageLoader.*                  кэш картинок + TVRemoteImageView
@@ -163,7 +172,8 @@ Sources/
 ├── TVFavoritesViewController.*      вкладка «Избранное»
 ├── TVProfileViewController.*        вкладка «Профиль»
 ├── TVChannelViewController.*        плеер + информация о канале
-├── TVCategoryViewController.*       стримы категории
+├── TVUserProfileViewController.*    полный профиль канала и записи трансляций
+├── TVCategoryViewController.*       сетка стримов категории (2 в ряд)
 ├── TVChatConnection.*               IRC-мост через WKWebView
 ├── TVChatViewController.*           UI чата
 ├── TVChatMessage.*, TVChatMessageCell.*  парсинг IRC-тегов, emotes, отрисовка
@@ -180,7 +190,8 @@ Sources/
 
 Используемые операции: текущий пользователь, `follows(first: 100)`, топ-стримы,
 популярные игры, `searchFor` (channels + games), `users(logins:)`,
-`game(name:)` + `streams`, `streamPlaybackAccessToken`.
+`game(name:)` + `streams`, `user(login:)` + `videos(first: 24)`,
+`streamPlaybackAccessToken`.
 
 Playback: из `streamPlaybackAccessToken` берутся `value` и `signature`, из них
 собирается ссылка на `usher.ttvnw.net/api/channel/hls/<login>.m3u8`, которую
@@ -194,7 +205,8 @@ Playback: из `streamPlaybackAccessToken` берутся `value` и `signature`
 - Подписки (платные) не отображаются отдельным списком — вкладка «Подписки»
   показывает каналы из `follows`.
 - Запись стрима, клипы, рейды, выбор качества и прочие второстепенные функции
-  официального клиента не реализованы.
+  официального клиента не реализованы. Записи трансляций в профиле канала
+  открываются на сайте Twitch, а не воспроизводятся встроенным плеером.
 - Чат не поддерживает пикер emotes и отправку `/me`: сообщения уходят обычным
   текстом, а `/me`-сообщения других участников отображаются корректно.
 

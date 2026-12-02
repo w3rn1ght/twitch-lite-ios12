@@ -1,12 +1,15 @@
 #!/bin/sh
+# Icon cache refresh is a convenience only: never fail the dpkg transaction.
+# A respring is deliberately not triggered here, because killing SpringBoard
+# from postinst can leave dpkg half-configured on some jailbreaks.
 set +e
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/usr/local/sbin"
+APP="/Applications/TwitchLite.app"
 
-if command -v uicache >/dev/null 2>&1; then
-    uicache -p /Applications/TwitchLite.app >/dev/null 2>&1
-fi
-
-if command -v sbreload >/dev/null 2>&1; then
-    sbreload >/dev/null 2>&1
+if [ -x /usr/bin/uicache ]; then
+    /usr/bin/uicache -p "$APP" >/dev/null 2>&1
+elif command -v uicache >/dev/null 2>&1; then
+    uicache -p "$APP" >/dev/null 2>&1
 fi
 
 exit 0

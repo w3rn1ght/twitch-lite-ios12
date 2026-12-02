@@ -9,6 +9,7 @@
 #import "TVCommonViews.h"
 #import "TVImageLoader.h"
 #import "TVChatViewController.h"
+#import "TVUserProfileViewController.h"
 
 static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
@@ -255,6 +256,10 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     self.infoSeparator = [[UIView alloc] initWithFrame:CGRectZero];
     self.infoSeparator.backgroundColor = TVColorBorder();
     [self.infoView addSubview:self.infoSeparator];
+
+    UITapGestureRecognizer *profileTap =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openProfile)];
+    [self.infoView addGestureRecognizer:profileTap];
 }
 
 - (void)buildChat {
@@ -279,7 +284,16 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
     UIBarButtonItem *favoriteItem = [[UIBarButtonItem alloc] initWithCustomView:self.favoriteButton];
     UIBarButtonItem *shareItem = [[UIBarButtonItem alloc] initWithCustomView:self.shareButton];
-    self.navigationItem.rightBarButtonItems = @[shareItem, favoriteItem];
+
+    UIButton *profileButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    profileButton.frame = CGRectMake(0.0, 0.0, 34.0, 34.0);
+    [profileButton setImage:[TVIcons icon:TVIconPerson size:20.0 color:TVColorText() weight:2.0]
+                   forState:UIControlStateNormal];
+    profileButton.accessibilityLabel = @"Профиль канала";
+    [profileButton addTarget:self action:@selector(openProfile) forControlEvents:UIControlEventTouchUpInside];
+    UIBarButtonItem *profileItem = [[UIBarButtonItem alloc] initWithCustomView:profileButton];
+
+    self.navigationItem.rightBarButtonItems = @[shareItem, favoriteItem, profileItem];
 }
 
 - (void)layoutVideoOverlays {
@@ -569,6 +583,16 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 }
 
 #pragma mark - Actions
+
+- (void)openProfile {
+    if (self.login.length == 0) {
+        return;
+    }
+    TVUserProfileViewController *profile = self.user
+        ? [[TVUserProfileViewController alloc] initWithUser:self.user]
+        : [[TVUserProfileViewController alloc] initWithLogin:self.login];
+    [self.navigationController pushViewController:profile animated:YES];
+}
 
 - (void)favoriteTapped {
     if (self.login.length == 0) {

@@ -8,6 +8,7 @@
 #import "TVImageLoader.h"
 #import "TVAPI.h"
 #import "TVLoginViewController.h"
+#import "TVUserProfileViewController.h"
 
 @interface TVProfileViewController () <UITableViewDataSource, UITableViewDelegate>
 
@@ -230,6 +231,7 @@
 
     if (session.isLoggedIn && user) {
         [sections addObject:@[
+            @{@"title": @"Мой канал", @"detail": @"стрим и записи", @"action": @"mychannel"},
             @{@"title": @"Логин", @"detail": user.login.length ? user.login : @"—"},
             @{@"title": @"ID", @"detail": user.userID.length ? user.userID : @"—"},
             @{@"title": @"Избранное", @"detail": [NSString stringWithFormat:@"%ld", (long)session.favoriteLogins.count], @"action": @"favorites"},
@@ -355,6 +357,7 @@
     __block NSString *avatarReport = @"нет ответа";
     __block NSString *boxArtReport = @"нет ответа";
     __block NSString *previewReport = @"нет ответа";
+    __block NSString *loaderReport = @"нет данных";
     __block NSString *proxyReport = @"выключен";
     __block NSString *ddgReport = @"выключен";
     __block NSString *apiReport = @"нет ответа";
@@ -405,6 +408,37 @@
                 dispatch_group_leave(group);
             }];
         }
+        // Exercise the exact code path that fills the lists, on a different
+        // stream so the previous probe does not just hit the URL cache.
+        TVStream *loaderStream = streams.count > 1 ? streams[1] : streams.firstObject;
+        NSString *loaderURL = TVThumbnailURL(loaderStream.previewURL);
+        if (loaderURL.length > 0) {
+            dispatch_group_enter(group);
+            NSDate *started = [NSDate date];
+            __block BOOL loaderFinished = NO;
+            [[TVImageLoader shared] loadImageURL:loaderURL completion:^(UIImage *image) {
+                if (loaderFinished) {
+                    return;
+                }
+                loaderFinished = YES;
+                NSTimeInterval seconds = -[started timeIntervalSinceNow];
+                if (image) {
+                    loaderReport = [NSString stringWithFormat:@"OK · %.1f с · %.0f×%.0f",
+                                    seconds, image.size.width, image.size.height];
+                } else {
+                    loaderReport = [NSString stringWithFormat:@"картинка не пришла · %.1f с", seconds];
+                }
+                dispatch_group_leave(group);
+            }];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (loaderFinished) {
+                    return;
+                }
+                loaderFinished = YES;
+                loaderReport = @"таймаут 30 с";
+                dispatch_group_leave(group);
+            });
+        }
         dispatch_group_leave(group);
     }];
 
@@ -422,10 +456,11 @@
             @"Аватар (CDN): %@\n"
             @"Обложка (CDN): %@\n"
             @"Превью (CDN): %@\n"
+            @"Загрузчик: %@\n"
             @"Прокси wsrv: %@\n"
             @"Прокси DDG: %@\n\n"
             @"Если CDN отвечает ошибкой, а прокси работает, картинки блокирует сеть — оставьте прокси включённым.",
-            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, previewReport, proxyReport, ddgReport];
+            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, previewReport, loaderReport, proxyReport, ddgReport];
         TVShowAlert(strongSelf, @"Диагностика", message);
     });
 }
@@ -489,7 +524,14 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary<NSString *, id> *row = [self rowAtIndexPath:indexPath];
     NSString *action = row[@"action"];
-    if ([action isEqualToString:@"favorites"]) {
+    if ([action isEqualToString:@"mychannel"]) {
+        TVUser *user = [TVSession shared].currentUser;
+        if (user.login.length == 0) {
+            return;
+        }
+        TVUserProfileViewController *profile = [[TVUserProfileViewController alloc] initWithUser:user];
+        [self.navigationController pushViewController:profile animated:YES];
+    } else if ([action isEqualToString:@"favorites"]) {
         self.tabBarController.selectedIndex = 3;
     } else if ([action isEqualToString:@"diagnostics"]) {
         [self showDiagnostics];
