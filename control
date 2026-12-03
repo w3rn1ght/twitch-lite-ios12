@@ -1,8 +1,8 @@
 Package: com.w3rn1ght.twitchlite
 Name: Twitch Lite
-Version: 1.3.0
+Version: 1.4.0
 Architecture: iphoneos-arm
-Description: Native Twitch client for jailbroken iOS 12: login, following, search, favourites, full channel profiles, HLS playback and working chat.
+Description: Native Twitch client for jailbroken iOS 12: login, following, search, favourites, full channel profiles, HLS playback, quality switching, live seeking and working chat.
 Homepage: https://twitch.tv
 Maintainer: w3rn1ght
 Author: w3rn1ght

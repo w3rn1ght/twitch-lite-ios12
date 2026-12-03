@@ -8,6 +8,7 @@ NSString *const TVFavoritesDidChangeNotification = @"TVFavoritesDidChangeNotific
 
 static NSString *const TVKeychainService = @"com.w3rn1ght.twitchlite";
 static NSString *const TVKeychainAccount = @"oauth-token";
+static NSString *const TVTokenDefaultsKey = @"TVOAuthToken";
 static NSString *const TVCurrentUserDefaultsKey = @"TVCurrentUser";
 static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
 
@@ -15,6 +16,10 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
 @property (nonatomic, copy, readwrite, nullable) NSString *token;
 @property (nonatomic, strong, readwrite, nullable) TVUser *currentUser;
 @property (nonatomic, strong) NSMutableArray<NSString *> *favorites;
+- (nullable NSString *)keychainToken;
+- (void)saveToken:(NSString *)token;
+- (void)deleteToken;
+- (void)deleteKeychainToken;
 @end
 
 @implementation TVSession
@@ -38,7 +43,19 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
 }
 
 - (void)restore {
-    self.token = [self keychainToken];
+    // Keychain access needs an application-identifier entitlement. Theos builds
+    // installed in /Applications are ad-hoc signed, so SecItemAdd can fail with
+    // errSecMissingEntitlement on many jailbreaks. Keep a UserDefaults copy as a
+    // fallback so the login survives a force-quit.
+    NSString *keychain = [self keychainToken];
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:TVTokenDefaultsKey];
+    // UserDefaults now holds the token written by saveToken, so it is the
+    // freshest copy. The keychain is only a legacy/secondary source.
+    self.token = stored.length ? stored : keychain;
+    if (self.token.length && stored.length == 0) {
+        [[NSUserDefaults standardUserDefaults] setObject:self.token forKey:TVTokenDefaultsKey];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
     NSDictionary *cached = [[NSUserDefaults standardUserDefaults] dictionaryForKey:TVCurrentUserDefaultsKey];
     if ([cached isKindOfClass:[NSDictionary class]]) {
         self.currentUser = [TVUser userFromJSON:cached];
@@ -105,13 +122,17 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
             if (completion) {
                 completion(YES);
             }
-        } else if (error == nil) {
-            // The token was accepted by the transport but Twitch returned no user.
-            [strongSelf logout];
-            if (completion) {
-                completion(NO);
-            }
         } else {
+            // Do not delete the saved token here. Twitch occasionally returns
+            // an empty currentUser for a valid token (for example while a
+            // request is throttled or while Helix and GraphQL disagree about
+            // the client ID). A transient response must not log the user out
+            // after a force-quit; only an explicit logout clears the token.
+            if (error) {
+                NSLog(@"[TwitchLite] session refresh failed: %@", error.localizedDescription);
+            } else {
+                NSLog(@"[TwitchLite] session refresh returned no user; keeping the saved token");
+            }
             if (completion) {
                 completion(NO);
             }
@@ -247,7 +268,17 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
 }
 
 - (void)saveToken:(NSString *)token {
-    [self deleteToken];
+    if (token.length == 0) {
+        return;
+    }
+    // UserDefaults is the reliable store on jailbreaks where the keychain
+    // entitlement is missing. The keychain copy is still kept as a secondary
+    // backup for environments where it is available.
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:token forKey:TVTokenDefaultsKey];
+    [defaults synchronize];
+
+    [self deleteKeychainToken];
     NSData *data = [token dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length == 0) {
         return;
@@ -259,10 +290,20 @@ static NSString *const TVFavoritesDefaultsKey = @"TVFavoriteLogins";
         (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         (__bridge id)kSecValueData: data,
     };
-    SecItemAdd((__bridge CFDictionaryRef)query, NULL);
+    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)query, NULL);
+    if (status != errSecSuccess) {
+        NSLog(@"[TwitchLite] keychain save failed (%ld); token kept in UserDefaults", (long)status);
+    }
 }
 
 - (void)deleteToken {
+    [self deleteKeychainToken];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults removeObjectForKey:TVTokenDefaultsKey];
+    [defaults synchronize];
+}
+
+- (void)deleteKeychainToken {
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: TVKeychainService,

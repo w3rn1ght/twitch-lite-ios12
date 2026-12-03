@@ -13,7 +13,7 @@
 
 static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
-@interface TVChannelViewController ()
+@interface TVChannelViewController () <UIGestureRecognizerDelegate>
 
 @property (nonatomic, copy) NSString *login;
 @property (nonatomic, strong, nullable) TVUser *user;
@@ -29,6 +29,10 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 @property (nonatomic, strong) UIButton *playButton;
 @property (nonatomic, strong) UIButton *muteButton;
 @property (nonatomic, strong) UIButton *fullscreenButton;
+@property (nonatomic, strong) UIButton *chatButton;
+@property (nonatomic, strong) UIButton *qualityButton;
+@property (nonatomic, strong) UISlider *progressSlider;
+@property (nonatomic, strong) UIButton *liveButton;
 @property (nonatomic, strong) TVLiveBadgeView *liveBadge;
 @property (nonatomic, strong) TVPillView *viewersPill;
 
@@ -44,10 +48,19 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
 @property (nonatomic, strong) TVChatViewController *chatViewController;
 
+@property (nonatomic, strong, nullable) id timeObserver;
+@property (nonatomic, strong, nullable) NSArray<NSDictionary<NSString *, id> *> *qualities;
+@property (nonatomic, strong, nullable) NSURL *masterURL;
+@property (nonatomic, assign) NSInteger qualityIndex;
+@property (nonatomic, assign) double selectedBitrate;
+
 @property (nonatomic, assign) BOOL loadingChannel;
 @property (nonatomic, assign) BOOL startingPlayback;
 @property (nonatomic, assign) BOOL controlsVisible;
 @property (nonatomic, assign) BOOL wantsPlaying;
+@property (nonatomic, assign) BOOL immersive;
+@property (nonatomic, assign) BOOL scrubbing;
+@property (nonatomic, assign) BOOL keyboardVisible;
 
 @end
 
@@ -75,6 +88,16 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [self buildInfo];
     [self buildChat];
     [self buildNavigationItems];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(keyboardWillShow:)
+                                                 name:UIKeyboardWillShowNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(keyboardWillHide:)
+                                                 name:UIKeyboardWillHideNotification
+                                               object:nil];
+    [self addPlayerTimeObserver];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -98,6 +121,11 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
         [self.player pause];
         self.wantsPlaying = NO;
         [self removePlayerItemObserver];
+        [self removePlayerTimeObserver];
+        if (self.immersive) {
+            [self.navigationController setNavigationBarHidden:NO animated:NO];
+            self.immersive = NO;
+        }
         [[AVAudioSession sharedInstance] setActive:NO
                                        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
                                              error:nil];
@@ -110,7 +138,11 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     CGFloat height = CGRectGetHeight(self.view.bounds);
     BOOL landscape = width > height;
 
-    if (landscape) {
+    if (self.immersive) {
+        self.videoContainer.frame = self.view.bounds;
+        self.infoView.hidden = YES;
+        self.chatViewController.view.hidden = YES;
+    } else if (landscape) {
         self.videoContainer.frame = self.view.bounds;
         self.infoView.hidden = YES;
         self.chatViewController.view.hidden = YES;
@@ -130,7 +162,10 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 }
 
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [self removePlayerItemObserver];
+    [self removePlayerTimeObserver];
     [self.player pause];
     self.player = nil;
 }
@@ -201,6 +236,46 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [self.fullscreenButton addTarget:self action:@selector(fullscreenTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.controlsView addSubview:self.fullscreenButton];
 
+    self.chatButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.chatButton setImage:[TVIcons icon:TVIconChat size:21.0 color:[UIColor whiteColor] weight:2.0]
+                     forState:UIControlStateNormal];
+    self.chatButton.accessibilityLabel = @"Открыть чат";
+    [self.chatButton addTarget:self action:@selector(chatTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.controlsView addSubview:self.chatButton];
+
+    self.qualityButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.qualityButton.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.35];
+    self.qualityButton.layer.cornerRadius = 6.0;
+    self.qualityButton.titleLabel.font = TVFont(12.0, UIFontWeightSemibold);
+    [self.qualityButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [self.qualityButton setTitle:@"Авто" forState:UIControlStateNormal];
+    self.qualityButton.accessibilityLabel = @"Качество видео";
+    [self.qualityButton addTarget:self action:@selector(qualityTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.controlsView addSubview:self.qualityButton];
+
+    self.progressSlider = [[UISlider alloc] initWithFrame:CGRectZero];
+    self.progressSlider.minimumValue = 0.0;
+    self.progressSlider.maximumValue = 1.0;
+    self.progressSlider.minimumTrackTintColor = TVColorPurple();
+    self.progressSlider.maximumTrackTintColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35];
+    [self.progressSlider setThumbTintColor:[UIColor whiteColor]];
+    self.progressSlider.hidden = YES;
+    [self.progressSlider addTarget:self action:@selector(progressTouchDown) forControlEvents:UIControlEventTouchDown];
+    [self.progressSlider addTarget:self action:@selector(progressTouchUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [self.progressSlider addTarget:self action:@selector(progressValueChanged) forControlEvents:UIControlEventValueChanged];
+    [self.controlsView addSubview:self.progressSlider];
+
+    self.liveButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.liveButton.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.35];
+    self.liveButton.layer.cornerRadius = 6.0;
+    self.liveButton.titleLabel.font = TVFont(11.0, UIFontWeightBold);
+    [self.liveButton setTitleColor:TVColorPurpleBright() forState:UIControlStateNormal];
+    [self.liveButton setTitle:@"● LIVE" forState:UIControlStateNormal];
+    self.liveButton.hidden = YES;
+    self.liveButton.accessibilityLabel = @"Перейти к прямому эфиру";
+    [self.liveButton addTarget:self action:@selector(goLiveTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.controlsView addSubview:self.liveButton];
+
     self.liveBadge = [[TVLiveBadgeView alloc] initWithText:@"В ЭФИРЕ"];
     [self.videoContainer addSubview:self.liveBadge];
 
@@ -208,6 +283,7 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [self.videoContainer addSubview:self.viewersPill];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(videoTapped)];
+    tap.delegate = self;
     [self.videoContainer addGestureRecognizer:tap];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -306,11 +382,18 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     CGSize pillSize = [self.viewersPill intrinsicContentSize];
     self.viewersPill.frame = CGRectMake(width - pillSize.width - 10.0, 10.0, pillSize.width, pillSize.height);
 
-    CGFloat controlsHeight = 58.0;
+    CGFloat controlsHeight = 92.0;
     self.controlsView.frame = CGRectMake(0.0, height - controlsHeight, width, controlsHeight);
-    self.playButton.frame = CGRectMake(10.0, controlsHeight - 42.0, 32.0, 32.0);
-    self.muteButton.frame = CGRectMake(50.0, controlsHeight - 42.0, 32.0, 32.0);
-    self.fullscreenButton.frame = CGRectMake(width - 42.0, controlsHeight - 42.0, 32.0, 32.0);
+
+    self.progressSlider.frame = CGRectMake(8.0, 4.0, MAX(120.0, width - 84.0), 30.0);
+    self.liveButton.frame = CGRectMake(width - 72.0, 8.0, 64.0, 26.0);
+
+    CGFloat buttonY = controlsHeight - 42.0;
+    self.playButton.frame = CGRectMake(10.0, buttonY, 32.0, 32.0);
+    self.muteButton.frame = CGRectMake(48.0, buttonY, 32.0, 32.0);
+    self.chatButton.frame = CGRectMake(86.0, buttonY, 32.0, 32.0);
+    self.qualityButton.frame = CGRectMake(width - 118.0, buttonY + 2.0, 64.0, 28.0);
+    self.fullscreenButton.frame = CGRectMake(width - 42.0, buttonY, 32.0, 32.0);
 }
 
 - (void)layoutInfo {
@@ -432,7 +515,12 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
 - (void)playURL:(NSURL *)url {
     [self removePlayerItemObserver];
+    self.masterURL = url;
+    [self loadQualitiesForURL:url];
     AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+    if (self.selectedBitrate > 0.0) {
+        item.preferredPeakBitRate = self.selectedBitrate;
+    }
     self.playerItem = item;
     [item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:TVPlayerItemStatusContext];
     [self.player replaceCurrentItemWithPlayerItem:item];
@@ -478,6 +566,7 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
             self.wantsPlaying = YES;
             [self.player play];
             [self updatePlayButton];
+            [self updateProgress];
             [self showControls];
         } else if (item.status == AVPlayerItemStatusFailed) {
             [self showPlaybackError:item.error.localizedDescription ?: @"Не удалось воспроизвести поток."];
@@ -505,9 +594,16 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
 - (void)showControls {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideControlsNow) object:nil];
+    [self exitImmersive];
     self.controlsView.hidden = NO;
     self.controlsView.alpha = 1.0;
+    BOOL live = self.user.stream != nil;
+    self.liveBadge.hidden = !live;
+    self.liveBadge.alpha = 1.0;
+    self.viewersPill.hidden = !live;
+    self.viewersPill.alpha = 1.0;
     self.controlsVisible = YES;
+    [self.view setNeedsLayout];
     [self scheduleHideControls];
 }
 
@@ -523,18 +619,70 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     if (!self.wantsPlaying || !self.errorLabel.hidden) {
         return;
     }
+    if (self.keyboardVisible || self.presentedViewController || self.scrubbing) {
+        return;
+    }
+    [self enterImmersive];
+}
+
+- (void)enterImmersive {
+    if (self.immersive) {
+        return;
+    }
+    self.immersive = YES;
     self.controlsVisible = NO;
     [UIView animateWithDuration:0.25 animations:^{
         self.controlsView.alpha = 0.0;
+        self.liveBadge.alpha = 0.0;
+        self.viewersPill.alpha = 0.0;
+        self.infoView.alpha = 0.0;
+        self.chatViewController.view.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        if (!self.immersive) {
+            return;
+        }
+        self.controlsView.hidden = YES;
+        self.liveBadge.hidden = YES;
+        self.viewersPill.hidden = YES;
+        self.infoView.hidden = YES;
+        self.chatViewController.view.hidden = YES;
     }];
+    [self.navigationController setNavigationBarHidden:YES animated:YES];
+    [self.view setNeedsLayout];
+}
+
+- (void)exitImmersive {
+    if (!self.immersive) {
+        return;
+    }
+    self.immersive = NO;
+    self.controlsView.hidden = NO;
+    BOOL live = self.user.stream != nil;
+    self.liveBadge.hidden = !live;
+    self.viewersPill.hidden = !live;
+    self.infoView.hidden = NO;
+    self.chatViewController.view.hidden = NO;
+    self.liveBadge.alpha = 1.0;
+    self.viewersPill.alpha = 1.0;
+    self.infoView.alpha = 1.0;
+    self.chatViewController.view.alpha = 1.0;
+    [self.navigationController setNavigationBarHidden:NO animated:YES];
+    [self.view setNeedsLayout];
 }
 
 - (void)videoTapped {
-    if (self.controlsVisible) {
-        [self hideControlsNow];
-    } else {
+    if (self.immersive || !self.controlsVisible) {
         [self showControls];
+    } else {
+        [self hideControlsNow];
     }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if ([touch.view isDescendantOfView:self.controlsView]) {
+        return NO;
+    }
+    return YES;
 }
 
 - (void)playPauseTapped {
@@ -580,6 +728,257 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     } else {
         [self loadChannel];
     }
+}
+
+#pragma mark - Chat
+
+- (void)chatTapped {
+    [self showControls];
+    TVChatViewController *chat = [[TVChatViewController alloc] initWithChannelLogin:self.login];
+    chat.hidesHeader = YES;
+    chat.edgesForExtendedLayout = UIRectEdgeNone;
+    chat.title = @"Чат";
+    chat.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Закрыть"
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(closeChatTapped)];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:chat];
+    TVStyleNavigationBar(nav.navigationBar);
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)closeChatTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+#pragma mark - Quality and progress
+
+- (void)loadQualitiesForURL:(NSURL *)url {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 20.0;
+    [request setValue:@"TwitchLite/1.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+                                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || error || data.length == 0) {
+            return;
+        }
+        NSString *playlist = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (playlist.length == 0) {
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [strongSelf parseMasterPlaylist:playlist];
+        });
+    }];
+    [task resume];
+}
+
+- (void)parseMasterPlaylist:(NSString *)playlist {
+    NSArray<NSString *> *lines = [playlist componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    NSMutableArray<NSDictionary<NSString *, id> *> *variants = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenNames = [NSMutableSet set];
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        NSString *line = [lines[i] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (![line hasPrefix:@"#EXT-X-STREAM-INF:"]) {
+            continue;
+        }
+        NSString *attributes = [line substringFromIndex:@"#EXT-X-STREAM-INF:".length];
+        NSInteger bandwidth = 0;
+        NSInteger height = 0;
+        double frameRate = 0.0;
+        for (NSString *part in [attributes componentsSeparatedByString:@","]) {
+            NSString *piece = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if ([piece hasPrefix:@"BANDWIDTH="]) {
+                bandwidth = [[piece substringFromIndex:@"BANDWIDTH=".length] integerValue];
+            } else if ([piece hasPrefix:@"RESOLUTION="]) {
+                NSString *resolution = [piece substringFromIndex:@"RESOLUTION=".length];
+                NSArray *dims = [resolution componentsSeparatedByString:@"x"];
+                if (dims.count == 2) {
+                    height = [dims[1] integerValue];
+                }
+            } else if ([piece hasPrefix:@"FRAME-RATE="]) {
+                frameRate = [[piece substringFromIndex:@"FRAME-RATE=".length] doubleValue];
+            }
+        }
+        if (bandwidth <= 0) {
+            continue;
+        }
+        // Twitch's audio-only rendition has no RESOLUTION and cannot be
+        // selected through preferredPeakBitRate, so only list video variants.
+        if (height <= 0) {
+            continue;
+        }
+        NSString *name = [NSString stringWithFormat:@"%ldp", (long)height];
+        if (frameRate >= 50.0) {
+            name = [name stringByAppendingString:@"60"];
+        }
+        NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+        entry[@"name"] = name;
+        entry[@"bitrate"] = @(bandwidth);
+        if (![seenNames containsObject:name]) {
+            [seenNames addObject:name];
+            [variants addObject:entry];
+        }
+    }
+    [variants sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"bitrate"] compare:a[@"bitrate"]];
+    }];
+    NSMutableArray<NSDictionary<NSString *, id> *> *result = [NSMutableArray array];
+    [result addObject:@{@"name": @"Авто", @"bitrate": @0}];
+    [result addObjectsFromArray:variants];
+    self.qualities = result;
+    if (self.qualityIndex >= (NSInteger)result.count) {
+        self.qualityIndex = 0;
+    }
+    [self updateQualityButton];
+}
+
+- (void)updateQualityButton {
+    NSDictionary *quality = nil;
+    if (self.qualityIndex >= 0 && self.qualityIndex < (NSInteger)self.qualities.count) {
+        quality = self.qualities[self.qualityIndex];
+    }
+    NSString *name = quality[@"name"] ?: @"Авто";
+    [self.qualityButton setTitle:name forState:UIControlStateNormal];
+}
+
+- (void)qualityTapped {
+    [self showControls];
+    if (self.qualities.count == 0 && self.masterURL) {
+        [self loadQualitiesForURL:self.masterURL];
+    }
+    NSArray<NSDictionary<NSString *, id> *> *qualities = self.qualities ?: @[@{@"name": @"Авто", @"bitrate": @0}];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Качество"
+                                                                   message:@"Выберите качество потока"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [qualities enumerateObjectsUsingBlock:^(NSDictionary<NSString *, id> *quality, NSUInteger index, BOOL *stop) {
+        NSString *name = quality[@"name"] ?: @"Авто";
+        if ((NSInteger)index == weakSelf.qualityIndex) {
+            name = [name stringByAppendingString:@" ✓"];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:name
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            __strong typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) {
+                return;
+            }
+            strongSelf.qualityIndex = (NSInteger)index;
+            strongSelf.selectedBitrate = [quality[@"bitrate"] doubleValue];
+            strongSelf.playerItem.preferredPeakBitRate = strongSelf.selectedBitrate;
+            [strongSelf updateQualityButton];
+            [strongSelf showControls];
+        }]];
+    }];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.qualityButton;
+    sheet.popoverPresentationController.sourceRect = self.qualityButton.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)addPlayerTimeObserver {
+    if (self.timeObserver) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    self.timeObserver = [self.player addPeriodicTimeObserverForInterval:CMTimeMakeWithSeconds(0.5, 600)
+                                                                  queue:dispatch_get_main_queue()
+                                                             usingBlock:^(CMTime time) {
+        (void)time;
+        [weakSelf updateProgress];
+    }];
+}
+
+- (void)removePlayerTimeObserver {
+    if (self.timeObserver) {
+        [self.player removeTimeObserver:self.timeObserver];
+        self.timeObserver = nil;
+    }
+}
+
+- (void)updateProgress {
+    AVPlayerItem *item = self.playerItem;
+    if (!item || !self.player) {
+        self.progressSlider.hidden = YES;
+        self.liveButton.hidden = YES;
+        return;
+    }
+    NSArray<NSValue *> *ranges = item.seekableTimeRanges;
+    if (ranges.count == 0) {
+        self.progressSlider.hidden = YES;
+        self.liveButton.hidden = YES;
+        return;
+    }
+    CMTimeRange range = [ranges.lastObject CMTimeRangeValue];
+    double start = CMTimeGetSeconds(range.start);
+    double duration = CMTimeGetSeconds(range.duration);
+    double end = start + duration;
+    double current = CMTimeGetSeconds(item.currentTime);
+    if (!isfinite(start) || !isfinite(duration) || duration <= 0.0 || !isfinite(current)) {
+        return;
+    }
+    self.progressSlider.hidden = NO;
+    self.liveButton.hidden = NO;
+    if (!self.scrubbing) {
+        self.progressSlider.minimumValue = start;
+        self.progressSlider.maximumValue = end;
+        self.progressSlider.value = MIN(MAX(current, start), end);
+    }
+    double behind = MAX(0.0, end - current);
+    self.liveButton.alpha = behind > 6.0 ? 1.0 : 0.5;
+}
+
+- (void)progressTouchDown {
+    self.scrubbing = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideControlsNow) object:nil];
+}
+
+- (void)progressValueChanged {
+    self.scrubbing = YES;
+}
+
+- (void)progressTouchUp {
+    self.scrubbing = NO;
+    double target = self.progressSlider.value;
+    if (isfinite(target)) {
+        [self.player seekToTime:CMTimeMakeWithSeconds(target, 600)
+                toleranceBefore:kCMTimeZero
+                 toleranceAfter:kCMTimeZero];
+    }
+    [self scheduleHideControls];
+}
+
+- (void)goLiveTapped {
+    NSArray<NSValue *> *ranges = self.playerItem.seekableTimeRanges;
+    if (ranges.count == 0) {
+        return;
+    }
+    CMTimeRange range = [ranges.lastObject CMTimeRangeValue];
+    CMTime end = CMTimeRangeGetEnd(range);
+    CMTime target = CMTimeSubtract(end, CMTimeMakeWithSeconds(2.0, 600));
+    if (CMTimeCompare(target, range.start) < 0) {
+        target = range.start;
+    }
+    [self.player seekToTime:target toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    [self showControls];
+}
+
+#pragma mark - Keyboard
+
+- (void)keyboardWillShow:(NSNotification *)notification {
+    self.keyboardVisible = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideControlsNow) object:nil];
+    [self showControls];
+}
+
+- (void)keyboardWillHide:(NSNotification *)notification {
+    self.keyboardVisible = NO;
+    [self scheduleHideControls];
 }
 
 #pragma mark - Actions

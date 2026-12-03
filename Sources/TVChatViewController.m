@@ -200,20 +200,22 @@
         }
     }
 
-    self.headerView.frame = CGRectMake(0.0, 0.0, width, 34.0);
+    CGFloat headerHeight = self.hidesHeader ? 0.0 : 34.0;
+    self.headerView.hidden = self.hidesHeader;
+    self.headerView.frame = CGRectMake(0.0, 0.0, width, headerHeight);
     [self.titleLabel sizeToFit];
-    self.titleLabel.frame = CGRectMake(12.0, (34.0 - CGRectGetHeight(self.titleLabel.bounds)) / 2.0,
+    self.titleLabel.frame = CGRectMake(12.0, (headerHeight - CGRectGetHeight(self.titleLabel.bounds)) / 2.0,
                                        CGRectGetWidth(self.titleLabel.bounds), CGRectGetHeight(self.titleLabel.bounds));
-    self.statusDot.frame = CGRectMake(CGRectGetMaxX(self.titleLabel.frame) + 9.0, (34.0 - 7.0) / 2.0, 7.0, 7.0);
+    self.statusDot.frame = CGRectMake(CGRectGetMaxX(self.titleLabel.frame) + 9.0, (headerHeight - 7.0) / 2.0, 7.0, 7.0);
     [self.statusLabel sizeToFit];
     self.statusLabel.frame = CGRectMake(CGRectGetMaxX(self.statusDot.frame) + 5.0,
-                                        (34.0 - CGRectGetHeight(self.statusLabel.bounds)) / 2.0,
+                                        (headerHeight - CGRectGetHeight(self.statusLabel.bounds)) / 2.0,
                                         CGRectGetWidth(self.statusLabel.bounds), CGRectGetHeight(self.statusLabel.bounds));
 
     CGFloat inputHeight = 52.0 + bottomInset;
     CGFloat inputY = height - inputHeight - self.keyboardOverlap;
-    if (inputY < 34.0) {
-        inputY = 34.0;
+    if (inputY < headerHeight) {
+        inputY = headerHeight;
     }
     self.inputBar.frame = CGRectMake(0.0, inputY, width, inputHeight);
     self.inputSeparator.frame = CGRectMake(0.0, 0.0, width, 0.5);
@@ -221,8 +223,8 @@
     self.textField.frame = CGRectMake(12.0, 7.0, fieldWidth, 38.0);
     self.sendButton.frame = CGRectMake(width - 46.0, 9.0, 34.0, 34.0);
 
-    CGFloat tableHeight = MAX(0.0, CGRectGetMinY(self.inputBar.frame) - 34.0);
-    self.tableView.frame = CGRectMake(0.0, 34.0, width, tableHeight);
+    CGFloat tableHeight = MAX(0.0, CGRectGetMinY(self.inputBar.frame) - headerHeight);
+    self.tableView.frame = CGRectMake(0.0, headerHeight, width, tableHeight);
 
     CGSize unreadSize = [self.unreadButton sizeThatFits:CGSizeMake(220.0, 32.0)];
     self.unreadButton.frame = CGRectMake((width - MAX(140.0, unreadSize.width)) / 2.0,
