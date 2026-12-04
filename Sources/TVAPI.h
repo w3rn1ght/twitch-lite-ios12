@@ -33,6 +33,7 @@ FOUNDATION_EXPORT NSString *const TVDeviceFlowClientID;
 - (void)fetchChannelVideosWithLogin:(NSString *)login
                          completion:(void (^)(NSArray<TVVideo *> * _Nullable videos, NSError * _Nullable error))completion;
 - (void)fetchPlaybackURLForLogin:(NSString *)login completion:(void (^)(NSURL * _Nullable url, NSError * _Nullable error))completion;
+- (void)fetchPlaybackURLForVideoID:(NSString *)videoID completion:(void (^)(NSURL * _Nullable url, NSError * _Nullable error))completion;
 
 @end
 

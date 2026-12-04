@@ -6,6 +6,7 @@
 #import "TVSession.h"
 #import "TVCommonViews.h"
 #import "TVImageLoader.h"
+#import "TVHLSProxy.h"
 #import "TVAPI.h"
 #import "TVLoginViewController.h"
 #import "TVUserProfileViewController.h"
@@ -247,6 +248,7 @@
         @{@"title": @"Версия", @"detail": version},
         @{@"title": @"Диагностика", @"detail": @"картинки и API", @"action": @"diagnostics"},
         @{@"title": @"Прокси картинок", @"detail": TVImageProxyEnabled() ? @"вкл" : @"выкл", @"action": @"imageproxy"},
+        @{@"title": @"Фильтр рекламы", @"detail": TVAdsFilterEnabled() ? @"вкл" : @"выкл", @"action": @"adsfilter"},
         @{@"title": @"Сбросить кэш картинок", @"action": @"clearcache"},
         @{@"title": @"Открыть twitch.tv", @"action": @"safari"},
         @{@"title": @"О приложении", @"action": @"about"},
@@ -546,6 +548,16 @@
                     enabled
                         ? @"Если Twitch CDN недоступен напрямую, картинки будут загружаться через публичные прокси wsrv.nl и DuckDuckGo."
                         : @"Картинки будут загружаться только напрямую с Twitch. Потяните экраны вниз, чтобы обновить их.");
+    } else if ([action isEqualToString:@"adsfilter"]) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        BOOL enabled = !TVAdsFilterEnabled();
+        [defaults setBool:enabled forKey:TVAdsFilterEnabledDefaultsKey];
+        [defaults synchronize];
+        [self updateUI];
+        TVShowAlert(self, enabled ? @"Фильтр рекламы включён" : @"Фильтр рекламы выключен",
+                    enabled
+                        ? @"Рекламные вставки Twitch будут вырезаться из плейлиста. Перезапустите видео, чтобы применить настройку."
+                        : @"Видео будет воспроизводиться напрямую, включая рекламные вставки. Перезапустите видео, чтобы применить настройку.");
     } else if ([action isEqualToString:@"clearcache"]) {
         [[TVImageLoader shared] clearCache];
         TVShowAlert(self, @"Готово", @"Кэш картинок очищен. Потяните экраны вниз, чтобы загрузить их заново.");

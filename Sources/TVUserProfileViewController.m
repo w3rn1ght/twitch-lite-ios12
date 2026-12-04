@@ -531,7 +531,9 @@ static NSString *const TVProfileActionCellID = @"profile-action";
     if (video.videoID.length == 0) {
         return;
     }
-    [self openWebURL:[NSString stringWithFormat:@"https://www.twitch.tv/videos/%@", video.videoID]];
+    TVChannelViewController *player =
+        [[TVChannelViewController alloc] initWithLogin:self.login video:video];
+    [self.navigationController pushViewController:player animated:YES];
 }
 
 #pragma mark - UITableView

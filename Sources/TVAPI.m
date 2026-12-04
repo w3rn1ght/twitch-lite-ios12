@@ -57,6 +57,14 @@ static NSString *TVEncodeQueryValue(NSString *value) {
 // "Bearer"). Twitch web tokens and device-flow tokens can differ here.
 @property (nonatomic, copy, nullable) NSString *authSchemeOverride;
 
+// Public GraphQL request without an Authorization header. Some queries
+// (for example user(id:) { follows }) work anonymously even when the saved
+// token is not accepted by GraphQL, which is the usual cause of a false
+// "session expired" error on the subscriptions tab.
+- (void)graphQLPublicQuery:(NSString *)query
+                 variables:(nullable NSDictionary *)variables
+                completion:(TVAPIDataCompletion)completion;
+
 // Fallback query used when Twitch drops fields from the public schema.
 - (void)fetchChannelBasicWithLogin:(NSString *)login completion:(void (^)(TVUser *, NSError *))completion;
 - (void)fetchCurrentUserViaHelixWithCompletion:(void (^)(TVUser *, NSError *))completion;
@@ -65,6 +73,14 @@ static NSString *TVEncodeQueryValue(NSString *value) {
                          clientIDs:(NSArray<NSString *> *)clientIDs
                              index:(NSUInteger)index
                         completion:(void (^)(TVUser *, NSError *))completion;
+- (void)fetchFollowedChannelsViaHelixWithCompletion:(void (^)(NSArray<TVUser *> *, NSError *))completion;
+- (void)fetchFollowedChannelsViaGraphQLUserIDWithCompletion:(void (^)(NSArray<TVUser *> *, NSError *))completion;
+- (void)performHelixGETPath:(NSString *)path
+                 queryItems:(NSArray<NSURLQueryItem *> *)queryItems
+                 completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion;
+- (void)fetchHelixUsersWithIDs:(NSArray<NSString *> *)userIDs
+                    completion:(void (^)(NSArray<TVUser *> * _Nullable users, NSError * _Nullable error))completion;
+- (void)sortFollowedChannels:(NSMutableArray<TVUser *> *)channels;
 
 @end
 
@@ -96,6 +112,75 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     }
 
     [self performRequestBody:body candidates:[self requestCandidates] index:0 completion:completion];
+}
+
+- (void)graphQLPublicQuery:(NSString *)query
+                 variables:(NSDictionary *)variables
+                completion:(TVAPIDataCompletion)completion {
+    if (completion == nil) {
+        return;
+    }
+    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
+    payload[@"query"] = query ?: @"";
+    if (variables.count) {
+        payload[@"variables"] = variables;
+    }
+    NSError *jsonError = nil;
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonError];
+    if (!body) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, jsonError ?: TVAPIError(@"Не удалось собрать запрос.")); });
+        return;
+    }
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:TVGQLURL]];
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = body;
+    request.timeoutInterval = 20.0;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [request setValue:TVTwitchClientID forHTTPHeaderField:@"Client-ID"];
+    [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
+    [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
+    [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+                                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, error); });
+            return;
+        }
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
+            NSString *message = [NSString stringWithFormat:@"Twitch API вернул HTTP %ld.", (long)http.statusCode];
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, TVAPIError(message)); });
+            return;
+        }
+        NSError *parseError = nil;
+        id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
+        if (![json isKindOfClass:[NSDictionary class]]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, parseError ?: TVAPIError(@"Twitch вернул пустой ответ."));
+            });
+            return;
+        }
+        NSDictionary *dict = (NSDictionary *)json;
+        id dataObject = dict[@"data"];
+        NSArray *errors = [dict[@"errors"] isKindOfClass:[NSArray class]] ? dict[@"errors"] : @[];
+        if ([dataObject isKindOfClass:[NSDictionary class]] && [(NSDictionary *)dataObject count] > 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(dataObject, nil); });
+            return;
+        }
+        NSString *message = @"Twitch API вернул ошибку.";
+        if (errors.count) {
+            NSDictionary *first = [errors.firstObject isKindOfClass:[NSDictionary class]] ? errors.firstObject : nil;
+            NSString *detail = TVAPIString(first[@"message"]);
+            if (detail.length) {
+                message = detail;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, TVAPIError(message)); });
+    }];
+    [task resume];
 }
 
 #pragma mark - Transport
@@ -168,7 +253,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
     [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
-    [request setValue:@"TwitchLite/1.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     NSString *token = [TVSession shared].token;
     if (token.length) {
@@ -216,11 +301,29 @@ static NSString *TVEncodeQueryValue(NSString *value) {
             });
             return;
         }
-        strongSelf.clientIDOverride = clientID;
-        strongSelf.authSchemeOverride = scheme;
         NSDictionary *dict = (NSDictionary *)json;
         id dataObject = dict[@"data"];
         NSArray *errors = [dict[@"errors"] isKindOfClass:[NSArray class]] ? dict[@"errors"] : @[];
+
+        // A token can be valid for Helix but still make GraphQL return
+        // "currentUser": null with HTTP 200 when the client ID / Authorization
+        // scheme pair is wrong. Treat that as an auth mismatch and try the next
+        // candidate instead of reporting an expired session.
+        id currentUserValue = [dataObject isKindOfClass:[NSDictionary class]]
+            ? ((NSDictionary *)dataObject)[@"currentUser"]
+            : nil;
+        if (currentUserValue == [NSNull null] && token.length > 0 && index + 1 < candidates.count) {
+            NSDictionary<NSString *, NSString *> *next = candidates[index + 1];
+            NSLog(@"[TwitchLite] GQL returned currentUser=null with client %@ (%@), retrying with %@ (%@)",
+                  clientID, scheme, next[@"client"], next[@"scheme"]);
+            strongSelf.clientIDOverride = next[@"client"];
+            strongSelf.authSchemeOverride = next[@"scheme"];
+            [strongSelf performRequestBody:body candidates:candidates index:index + 1 completion:completion];
+            return;
+        }
+
+        strongSelf.clientIDOverride = clientID;
+        strongSelf.authSchemeOverride = scheme;
         if ([dataObject isKindOfClass:[NSDictionary class]] && [(NSDictionary *)dataObject count] == 0 && errors.count == 0) {
             // Twitch occasionally answers HTTP 200 with an empty data object
             // when the request is throttled. Treat it as a retryable error so
@@ -297,7 +400,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
     [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [request setValue:@"TwitchLite/1.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
@@ -427,12 +530,23 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         @"}";
     [self graphQLQuery:query variables:@{@"limit": @100} completion:^(id data, NSError *error) {
         if (error) {
-            if (completion) completion(nil, error);
+            NSLog(@"[TwitchLite] followed channels query failed (%@), trying user(id) fallback", error.localizedDescription);
+            [self fetchFollowedChannelsViaGraphQLUserIDWithCompletion:^(NSArray<TVUser *> *fallbackChannels, NSError *fallbackError) {
+                if (completion) {
+                    completion(fallbackChannels, fallbackChannels ? nil : (fallbackError ?: error));
+                }
+            }];
             return;
         }
         NSDictionary *current = data[@"currentUser"];
         if (![current isKindOfClass:[NSDictionary class]]) {
-            if (completion) completion(nil, TVAPIError(@"Сессия Twitch истекла. Войдите заново."));
+            NSLog(@"[TwitchLite] GraphQL returned no currentUser for follows, trying user(id) fallback");
+            [self fetchFollowedChannelsViaGraphQLUserIDWithCompletion:^(NSArray<TVUser *> *fallbackChannels, NSError *fallbackError) {
+                if (completion) {
+                    completion(fallbackChannels, fallbackChannels ? nil
+                        : (fallbackError ?: TVAPIError(@"Не удалось загрузить подписки. Попробуйте ещё раз.")));
+                }
+            }];
             return;
         }
         NSMutableArray<TVUser *> *channels = [NSMutableArray array];
@@ -443,18 +557,276 @@ static NSString *TVEncodeQueryValue(NSString *value) {
                 [channels addObject:user];
             }
         }
-        [channels sortUsingComparator:^NSComparisonResult(TVUser *a, TVUser *b) {
-            BOOL aLive = a.stream != nil;
-            BOOL bLive = b.stream != nil;
-            if (aLive != bLive) {
-                return aLive ? NSOrderedAscending : NSOrderedDescending;
-            }
-            if (aLive && a.stream.viewers != b.stream.viewers) {
-                return a.stream.viewers > b.stream.viewers ? NSOrderedAscending : NSOrderedDescending;
-            }
-            return [a.displayName caseInsensitiveCompare:b.displayName];
-        }];
+        [self sortFollowedChannels:channels];
         if (completion) completion(channels, nil);
+    }];
+}
+
+- (void)sortFollowedChannels:(NSMutableArray<TVUser *> *)channels {
+    [channels sortUsingComparator:^NSComparisonResult(TVUser *a, TVUser *b) {
+        BOOL aLive = a.stream != nil;
+        BOOL bLive = b.stream != nil;
+        if (aLive != bLive) {
+            return aLive ? NSOrderedAscending : NSOrderedDescending;
+        }
+        if (aLive && a.stream.viewers != b.stream.viewers) {
+            return a.stream.viewers > b.stream.viewers ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [a.displayName caseInsensitiveCompare:b.displayName];
+    }];
+}
+
+#pragma mark - Helix fallback
+
+- (void)fetchFollowedChannelsViaGraphQLUserIDWithCompletion:(void (^)(NSArray<TVUser *> *, NSError *))completion {
+    NSString *userID = [TVSession shared].currentUser.userID;
+    if (userID.length == 0) {
+        [self fetchFollowedChannelsViaHelixWithCompletion:completion];
+        return;
+    }
+    NSString *query =
+        @"query FollowedUser($id: ID!) {"
+        @"  user(id: $id) {"
+        @"    follows(first: 100) {"
+        @"      edges {"
+        @"        node {"
+        @"          id login displayName profileImageURL(width: 70)"
+        @"          stream { id viewersCount title previewImageURL(width: 640, height: 360) game { id name } }"
+        @"        }"
+        @"      }"
+        @"    }"
+        @"  }"
+        @"}";
+    [self graphQLPublicQuery:query variables:@{@"id": userID} completion:^(id data, NSError *error) {
+        if (error) {
+            NSLog(@"[TwitchLite] user(id) follows query failed (%@), trying Helix", error.localizedDescription);
+            [self fetchFollowedChannelsViaHelixWithCompletion:completion];
+            return;
+        }
+        NSDictionary *user = data[@"user"];
+        if (![user isKindOfClass:[NSDictionary class]]) {
+            [self fetchFollowedChannelsViaHelixWithCompletion:completion];
+            return;
+        }
+        NSMutableArray<TVUser *> *channels = [NSMutableArray array];
+        for (id edge in TVEdges(user[@"follows"])) {
+            NSDictionary *node = TVNodeFromEdge(edge);
+            TVUser *channel = [TVUser userFromJSON:node];
+            if (channel.login.length) {
+                [channels addObject:channel];
+            }
+        }
+        [self sortFollowedChannels:channels];
+        if (completion) completion(channels, nil);
+    }];
+}
+
+- (void)fetchFollowedChannelsViaHelixWithCompletion:(void (^)(NSArray<TVUser *> *, NSError *))completion {
+    void (^start)(NSString *) = ^(NSString *userID) {
+        NSArray<NSURLQueryItem *> *items = @[
+            [NSURLQueryItem queryItemWithName:@"from_id" value:userID],
+            [NSURLQueryItem queryItemWithName:@"first" value:@"100"]
+        ];
+        [self performHelixGETPath:@"/helix/users/follows" queryItems:items
+                       completion:^(NSDictionary *json, NSError *error) {
+            if (error) {
+                if (completion) completion(nil, error);
+                return;
+            }
+            NSArray *data = [json[@"data"] isKindOfClass:[NSArray class]] ? json[@"data"] : @[];
+            NSMutableArray<NSString *> *userIDs = [NSMutableArray array];
+            NSMutableSet<NSString *> *seen = [NSMutableSet set];
+            for (id item in data) {
+                if (![item isKindOfClass:[NSDictionary class]]) {
+                    continue;
+                }
+                NSString *toID = TVAPIString(((NSDictionary *)item)[@"to_id"]);
+                if (toID.length && ![seen containsObject:toID]) {
+                    [seen addObject:toID];
+                    [userIDs addObject:toID];
+                }
+            }
+            if (userIDs.count == 0) {
+                if (completion) completion(@[], nil);
+                return;
+            }
+            [self fetchHelixUsersWithIDs:userIDs completion:completion];
+        }];
+    };
+
+    NSString *userID = [TVSession shared].currentUser.userID;
+    if (userID.length) {
+        start(userID);
+        return;
+    }
+    [self fetchCurrentUserViaHelixWithCompletion:^(TVUser *user, NSError *error) {
+        if (!user.userID.length) {
+            if (completion) {
+                completion(nil, error ?: TVAPIError(@"Сессия Twitch истекла. Войдите заново."));
+            }
+            return;
+        }
+        start(user.userID);
+    }];
+}
+
+- (void)performHelixGETPath:(NSString *)path
+                 queryItems:(NSArray<NSURLQueryItem *> *)queryItems
+                 completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion {
+    NSString *token = [TVSession shared].token;
+    if (token.length == 0) {
+        if (completion) completion(nil, TVAPIError(@"Нет токена входа."));
+        return;
+    }
+    NSArray<NSString *> *clientIDs = [self clientIDCandidates];
+    __block NSUInteger attempt = 0;
+
+    __block void (^run)(void);
+    run = ^{
+        if (attempt >= clientIDs.count) {
+            if (completion) completion(nil, TVAPIError(@"Twitch не принял токен входа. Войдите в аккаунт заново."));
+            return;
+        }
+        NSString *clientID = clientIDs[attempt];
+        NSURLComponents *components =
+            [NSURLComponents componentsWithString:[@"https://api.twitch.tv" stringByAppendingString:path]];
+        components.queryItems = queryItems;
+        NSURL *url = components.URL;
+        if (!url) {
+            if (completion) completion(nil, TVAPIError(@"Не удалось собрать запрос к Twitch."));
+            return;
+        }
+
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+        request.HTTPMethod = @"GET";
+        request.timeoutInterval = 20.0;
+        [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
+        [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
+        [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+        [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+
+        __weak typeof(self) weakSelf = self;
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+                                                                     completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            __strong typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) {
+                return;
+            }
+            if (error) {
+                dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, error); });
+                return;
+            }
+            NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+            NSInteger status = http.statusCode;
+            if (http && (status == 401 || status == 403) && attempt + 1 < clientIDs.count) {
+                attempt += 1;
+                strongSelf.clientIDOverride = clientIDs[attempt];
+                strongSelf.authSchemeOverride = @"Bearer";
+                run();
+                return;
+            }
+            if (http && (status < 200 || status >= 300)) {
+                NSString *message = status == 401 || status == 403
+                    ? @"Twitch не принял токен входа. Войдите в аккаунт заново."
+                    : [NSString stringWithFormat:@"Twitch API вернул HTTP %ld.", (long)status];
+                dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, TVAPIError(message)); });
+                return;
+            }
+            NSError *parseError = nil;
+            id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
+            if (![json isKindOfClass:[NSDictionary class]]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (completion) completion(nil, parseError ?: TVAPIError(@"Twitch вернул пустой ответ."));
+                });
+                return;
+            }
+            strongSelf.clientIDOverride = clientID;
+            strongSelf.authSchemeOverride = @"Bearer";
+            dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion((NSDictionary *)json, nil); });
+        }];
+        [task resume];
+    };
+    run();
+}
+
+- (void)fetchHelixUsersWithIDs:(NSArray<NSString *> *)userIDs
+                    completion:(void (^)(NSArray<TVUser *> *, NSError *))completion {
+    if (userIDs.count == 0) {
+        if (completion) completion(@[], nil);
+        return;
+    }
+    NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray array];
+    NSUInteger limit = MIN(userIDs.count, (NSUInteger)100);
+    for (NSUInteger i = 0; i < limit; i++) {
+        [items addObject:[NSURLQueryItem queryItemWithName:@"id" value:userIDs[i]]];
+    }
+    [self performHelixGETPath:@"/helix/users" queryItems:items completion:^(NSDictionary *json, NSError *error) {
+        if (error) {
+            if (completion) completion(nil, error);
+            return;
+        }
+        NSArray *data = [json[@"data"] isKindOfClass:[NSArray class]] ? json[@"data"] : @[];
+        NSMutableArray<TVUser *> *users = [NSMutableArray array];
+        NSMutableArray<NSURLQueryItem *> *streamItems = [NSMutableArray array];
+        for (id item in data) {
+            if (![item isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary *entry = (NSDictionary *)item;
+            NSMutableDictionary *normalized = [NSMutableDictionary dictionary];
+            normalized[@"id"] = TVAPIString(entry[@"id"]);
+            normalized[@"login"] = TVAPIString(entry[@"login"]);
+            normalized[@"displayName"] = TVAPIString(entry[@"display_name"]);
+            normalized[@"profileImageURL"] = TVAPIString(entry[@"profile_image_url"]);
+            normalized[@"description"] = TVAPIString(entry[@"description"]);
+            normalized[@"bannerImageURL"] = TVAPIString(entry[@"offline_image_url"]);
+            TVUser *user = [TVUser userFromJSON:normalized];
+            if (user.login.length) {
+                [users addObject:user];
+                if (user.userID.length) {
+                    [streamItems addObject:[NSURLQueryItem queryItemWithName:@"user_id" value:user.userID]];
+                }
+            }
+        }
+        if (users.count == 0 || streamItems.count == 0) {
+            if (completion) completion(users, nil);
+            return;
+        }
+        [streamItems addObject:[NSURLQueryItem queryItemWithName:@"first" value:@"100"]];
+        [self performHelixGETPath:@"/helix/streams" queryItems:streamItems completion:^(NSDictionary *streamJSON, NSError *streamError) {
+            if (!streamError && [streamJSON[@"data"] isKindOfClass:[NSArray class]]) {
+                NSMutableDictionary<NSString *, NSDictionary *> *byUser = [NSMutableDictionary dictionary];
+                for (id item in streamJSON[@"data"]) {
+                    if ([item isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *stream = (NSDictionary *)item;
+                        NSString *userID = TVAPIString(stream[@"user_id"]);
+                        if (userID.length) {
+                            byUser[userID] = stream;
+                        }
+                    }
+                }
+                for (TVUser *user in users) {
+                    NSDictionary *streamJSON = byUser[user.userID];
+                    if (!streamJSON) {
+                        continue;
+                    }
+                    NSString *preview = TVAPIString(streamJSON[@"thumbnail_url"]);
+                    preview = [preview stringByReplacingOccurrencesOfString:@"{width}" withString:@"640"];
+                    preview = [preview stringByReplacingOccurrencesOfString:@"{height}" withString:@"360"];
+                    NSMutableDictionary *normalized = [NSMutableDictionary dictionary];
+                    normalized[@"id"] = TVAPIString(streamJSON[@"id"]);
+                    normalized[@"title"] = TVAPIString(streamJSON[@"title"]);
+                    normalized[@"viewersCount"] = streamJSON[@"viewer_count"] ?: @0;
+                    normalized[@"previewImageURL"] = preview;
+                    normalized[@"game"] = @{@"name": TVAPIString(streamJSON[@"game_name"])};
+                    TVStream *stream = [TVStream streamFromJSON:normalized];
+                    stream.broadcaster = user;
+                    user.stream = stream;
+                }
+            }
+            [self sortFollowedChannels:users];
+            if (completion) completion(users, nil);
+        }];
     }];
 }
 
@@ -699,8 +1071,13 @@ static NSString *TVEncodeQueryValue(NSString *value) {
 
 - (void)fetchPlaybackURLForLogin:(NSString *)login completion:(void (^)(NSURL *, NSError *))completion {
     NSString *gql =
+        // Request the mobile token on purpose: Twitch stitches a ~30 second
+        // pre-roll commercial into tokens issued for the web/site player, and
+        // AVPlayer reports that pre-roll as a fatal "commercial break in
+        // progress" error. Tokens issued for the iOS player carry the live
+        // playlist without stitched ads, which removes the error completely.
         @"query PlaybackAccessToken($login: String!) {"
-        @"  streamPlaybackAccessToken(channelName: $login, params: {platform: \"web\", playerBackend: \"mediaplayer\", playerType: \"site\"}) {"
+        @"  streamPlaybackAccessToken(channelName: $login, params: {platform: \"ios\", playerBackend: \"mediaplayer\", playerType: \"mobile\"}) {"
         @"    value signature"
         @"  }"
         @"}";
@@ -725,6 +1102,44 @@ static NSString *TVEncodeQueryValue(NSString *value) {
         NSURL *url = [NSURL URLWithString:urlString];
         if (!url) {
             if (completion) completion(nil, TVAPIError(@"Не удалось собрать ссылку на поток."));
+            return;
+        }
+        if (completion) completion(url, nil);
+    }];
+}
+
+- (void)fetchPlaybackURLForVideoID:(NSString *)videoID completion:(void (^)(NSURL *, NSError *))completion {
+    if (videoID.length == 0) {
+        if (completion) completion(nil, TVAPIError(@"Запись не выбрана."));
+        return;
+    }
+    NSString *gql =
+        @"query VideoPlaybackAccessToken($id: ID!) {"
+        @"  videoPlaybackAccessToken(id: $id, params: {platform: \"web\", playerBackend: \"mediaplayer\", playerType: \"site\"}) {"
+        @"    value signature"
+        @"  }"
+        @"}";
+    [self graphQLQuery:gql variables:@{@"id": videoID} completion:^(id data, NSError *error) {
+        if (error) {
+            if (completion) completion(nil, error);
+            return;
+        }
+        NSDictionary *tokenJSON = data[@"videoPlaybackAccessToken"];
+        NSString *value = tokenJSON[@"value"];
+        NSString *signature = tokenJSON[@"signature"];
+        if (![value isKindOfClass:[NSString class]] || ![signature isKindOfClass:[NSString class]] || value.length == 0) {
+            if (completion) completion(nil, TVAPIError(@"Не удалось получить запись."));
+            return;
+        }
+        NSString *encodedToken = TVEncodeQueryValue(value);
+        NSString *encodedSignature = TVEncodeQueryValue(signature);
+        NSString *encodedVideoID = TVEncodeQueryValue(videoID);
+        NSString *urlString = [NSString stringWithFormat:
+            @"https://usher.ttvnw.net/vod/%@.m3u8?allow_source=true&allow_audio_only=true&p=1234567&player=twitchweb&segment_preference=4&sig=%@&token=%@&type=any",
+            encodedVideoID, encodedSignature, encodedToken];
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (!url) {
+            if (completion) completion(nil, TVAPIError(@"Не удалось собрать ссылку на запись."));
             return;
         }
         if (completion) completion(url, nil);

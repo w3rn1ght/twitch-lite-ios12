@@ -66,22 +66,54 @@ NSString *TVThumbnailURL(NSString *urlString) {
     return small.length ? small : urlString;
 }
 
+static NSString *TVFullyEncodedURLString(NSString *urlString) {
+    NSCharacterSet *allowed =
+        [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
+    return [urlString stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+}
+
+// Several independent image proxies are tried at once. wsrv.nl (Cloudflare)
+// and DuckDuckGo are often throttled or blocked in Russia, so the list also
+// contains small general-purpose CORS proxies. Any one of them may be reachable
+// on a given network.
+static NSArray<NSString *> *TVImageProxyEndpointURLs(NSString *urlString) {
+    if (urlString.length == 0) {
+        return @[];
+    }
+    NSMutableArray<NSString *> *endpoints = [NSMutableArray array];
+    [endpoints addObject:TVProxiedImageURLString(urlString)];
+    [endpoints addObject:TVDDGProxiedImageURLString(urlString)];
+
+    NSString *encoded = TVFullyEncodedURLString(urlString);
+    if (encoded.length) {
+        [endpoints addObject:[NSString stringWithFormat:@"https://api.codetabs.com/v1/proxy?quest=%@", encoded]];
+        [endpoints addObject:[NSString stringWithFormat:@"https://corsproxy.io/?url=%@", encoded]];
+        [endpoints addObject:[NSString stringWithFormat:@"https://api.allorigins.win/raw?url=%@", encoded]];
+    }
+    [endpoints addObject:[NSString stringWithFormat:@"https://thingproxy.freeboard.io/fetch/%@", urlString]];
+    return endpoints;
+}
+
 #pragma mark - WebKit fallback
 
 // Some networks/jailbreak setups refuse plain NSURLSession requests to the
-// Twitch image CDN while WebKit loads them fine. This fallback fetches the
-// bytes inside a hidden WKWebView and hands the decoded image back.
-@interface TVImageWebFallback : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
+// Twitch image CDN while WebKit loads them fine. The previous implementation
+// used fetch() inside a hidden web view, which is blocked by CORS for
+// static-cdn.jtvnw.net. Loading the image as a document and snapshotting the
+// rendered web view has no CORS restriction and works through WebKit's own TLS
+// stack.
+@interface TVImageWebFallback : NSObject <WKNavigationDelegate>
 @property (nonatomic, strong, nullable) WKWebView *webView;
-@property (nonatomic, assign) BOOL pageReady;
-@property (nonatomic, assign) BOOL pageLoading;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *queue;
 @property (nonatomic, copy, nullable) NSString *activeURL;
+@property (nonatomic, strong, nullable) WKNavigation *activeNavigation;
 @property (nonatomic, copy, nullable) void (^activeCompletion)(UIImage * _Nullable image);
 + (instancetype)shared;
 - (void)loadURL:(NSString *)urlString completion:(void (^)(UIImage * _Nullable image))completion;
 - (void)pump;
 - (void)ensureWebView;
+- (void)snapshotAtSize:(CGSize)size;
 - (void)finishWithImage:(nullable UIImage *)image;
 @end
 
@@ -118,37 +150,27 @@ NSString *TVThumbnailURL(NSString *urlString) {
 }
 
 - (void)ensureWebView {
-    if (self.webView) {
-        return;
+    if (!self.webView) {
+        WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
+        configuration.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0.0, 0.0, 320.0, 180.0)
+                                           configuration:configuration];
+        self.webView.userInteractionEnabled = NO;
+        self.webView.navigationDelegate = self;
+        self.webView.opaque = NO;
+        self.webView.backgroundColor = [UIColor clearColor];
     }
-    WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
-    [configuration.userContentController addScriptMessageHandler:self name:@"tvimg"];
-    WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(-200.0, -200.0, 2.0, 2.0)
-                                                  configuration:configuration];
-    webView.userInteractionEnabled = NO;
-    webView.navigationDelegate = self;
-    self.webView = webView;
-
     UIWindow *window = [UIApplication sharedApplication].keyWindow;
     if (!window) {
         window = [UIApplication sharedApplication].windows.firstObject;
     }
-    [window addSubview:webView];
-
-    NSString *html =
-        @"<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>"
-        @"window.grab=function(u){"
-        @"fetch(u,{credentials:'omit',cache:'no-store'}).then(function(r){"
-        @"if(!r.ok){throw new Error('HTTP '+r.status);}return r.blob();"
-        @"}).then(function(b){var fr=new FileReader();"
-        @"fr.onload=function(){window.webkit.messageHandlers.tvimg.postMessage({url:u,data:String(fr.result)});};"
-        @"fr.onerror=function(){window.webkit.messageHandlers.tvimg.postMessage({url:u,error:'read error'});};"
-        @"fr.readAsDataURL(b);"
-        @"}).catch(function(e){window.webkit.messageHandlers.tvimg.postMessage({url:u,error:String(e)});});"
-        @"};"
-        @"</script></body></html>";
-    self.pageLoading = YES;
-    [webView loadHTMLString:html baseURL:[NSURL URLWithString:@"https://www.twitch.tv/"]];
+    if (window && self.webView.superview != window) {
+        [self.webView removeFromSuperview];
+        self.webView.frame = CGRectMake(0.0, 0.0, 320.0, 180.0);
+        // Keep it behind the opaque root view: it must be in a window for
+        // takeSnapshotWithConfiguration: to render, but must never cover UI.
+        [window insertSubview:self.webView atIndex:0];
+    }
 }
 
 - (void)pump {
@@ -156,37 +178,30 @@ NSString *TVThumbnailURL(NSString *urlString) {
         return;
     }
     [self ensureWebView];
-    if (!self.pageReady) {
-        return;
-    }
     NSDictionary *item = self.queue.firstObject;
     [self.queue removeObjectAtIndex:0];
     NSString *urlString = item[@"url"];
     self.activeURL = urlString;
     self.activeCompletion = item[@"completion"];
 
-    NSError *jsonError = nil;
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:urlString options:0 error:&jsonError];
-    NSString *jsonURL = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
-    if (!jsonURL) {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) {
         [self finishWithImage:nil];
         return;
     }
-    NSString *script = [NSString stringWithFormat:@"window.grab(%@);", jsonURL];
-    __weak typeof(self) weakSelf = self;
-    [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
-        __strong typeof(self) strongSelf = weakSelf;
-        if (error) {
-            NSLog(@"[TwitchLite] image fallback js error: %@", error.localizedDescription);
-            [strongSelf finishWithImage:nil];
-        }
-    }];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 12.0;
+    [request setValue:TVImageUserAgent forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
+    [request setValue:@"image/jpeg,image/png,image/*;q=0.8" forHTTPHeaderField:@"Accept"];
+    self.activeNavigation = [self.webView loadRequest:request];
 
     NSString *expected = urlString;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(self) strongSelf = weakSelf;
         if (strongSelf && [strongSelf.activeURL isEqualToString:expected]) {
-            NSLog(@"[TwitchLite] image fallback timeout for %@", expected);
+            NSLog(@"[TwitchLite] image WebKit fallback timeout for %@", expected);
             [strongSelf finishWithImage:nil];
         }
     });
@@ -195,6 +210,7 @@ NSString *TVThumbnailURL(NSString *urlString) {
 - (void)finishWithImage:(UIImage *)image {
     void (^completion)(UIImage *) = self.activeCompletion;
     self.activeURL = nil;
+    self.activeNavigation = nil;
     self.activeCompletion = nil;
     if (completion) {
         completion(image);
@@ -205,45 +221,87 @@ NSString *TVThumbnailURL(NSString *urlString) {
 #pragma mark WKNavigationDelegate
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    self.pageReady = YES;
-    self.pageLoading = NO;
-    [self pump];
+    NSString *expected = self.activeURL;
+    if (expected.length == 0) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    NSString *script =
+        @"(function(){var i=document.images&&document.images[0];"
+        @"return i?(i.naturalWidth+'x'+i.naturalHeight):'0x0';})()";
+    [webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || ![strongSelf.activeURL isEqualToString:expected]) {
+            return;
+        }
+        CGFloat width = 640.0;
+        CGFloat height = 360.0;
+        if ([result isKindOfClass:[NSString class]]) {
+            NSArray<NSString *> *parts = [(NSString *)result componentsSeparatedByString:@"x"];
+            if (parts.count == 2) {
+                CGFloat naturalWidth = [parts[0] doubleValue];
+                CGFloat naturalHeight = [parts[1] doubleValue];
+                if (naturalWidth >= 1.0 && naturalHeight >= 1.0) {
+                    width = naturalWidth;
+                    height = naturalHeight;
+                }
+            }
+        }
+        CGFloat scale = MIN(1.0, 640.0 / MAX(width, 1.0));
+        CGSize size = CGSizeMake(MAX(1.0, round(width * scale)),
+                                 MAX(1.0, round(height * scale)));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(self) strongSelf2 = weakSelf;
+            if (strongSelf2 && [strongSelf2.activeURL isEqualToString:expected]) {
+                [strongSelf2 snapshotAtSize:size];
+            }
+        });
+    }];
+}
+
+- (void)snapshotAtSize:(CGSize)size {
+    NSString *expected = self.activeURL;
+    if (expected.length == 0) {
+        return;
+    }
+    self.webView.frame = CGRectMake(0.0, 0.0, size.width, size.height);
+    [self.webView layoutIfNeeded];
+
+    WKSnapshotConfiguration *configuration = [[WKSnapshotConfiguration alloc] init];
+    configuration.rect = self.webView.bounds;
+    configuration.snapshotWidth = @(size.width);
+    __weak typeof(self) weakSelf = self;
+    [self.webView takeSnapshotWithConfiguration:configuration
+                              completionHandler:^(UIImage *image, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || ![strongSelf.activeURL isEqualToString:expected]) {
+            return;
+        }
+        if (error || !image) {
+            NSLog(@"[TwitchLite] image WebKit snapshot failed for %@ (%@)",
+                  expected, error.localizedDescription ?: @"empty image");
+            [strongSelf finishWithImage:nil];
+            return;
+        }
+        [strongSelf finishWithImage:image];
+    }];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    self.pageLoading = NO;
-    NSLog(@"[TwitchLite] image fallback page failed: %@", error.localizedDescription);
+    if (self.activeURL.length == 0) {
+        return;
+    }
+    NSLog(@"[TwitchLite] image WebKit fallback failed: %@", error.localizedDescription);
+    [self finishWithImage:nil];
 }
 
-#pragma mark WKScriptMessageHandler
-
-- (void)userContentController:(WKUserContentController *)userContentController
-      didReceiveScriptMessage:(WKScriptMessage *)message {
-    if (![message.body isKindOfClass:[NSDictionary class]]) {
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (self.activeURL.length == 0) {
         return;
     }
-    NSDictionary *body = message.body;
-    NSString *urlString = body[@"url"];
-    if (![urlString isKindOfClass:[NSString class]] || ![urlString isEqualToString:self.activeURL]) {
-        return;
-    }
-    NSString *dataString = body[@"data"];
-    UIImage *image = nil;
-    if ([dataString isKindOfClass:[NSString class]] && dataString.length > 0) {
-        NSRange comma = [dataString rangeOfString:@","];
-        if (comma.location != NSNotFound) {
-            NSString *base64 = [dataString substringFromIndex:comma.location + 1];
-            NSData *data = [[NSData alloc] initWithBase64EncodedString:base64
-                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
-            if (data.length > 0) {
-                image = [UIImage imageWithData:data];
-            }
-        }
-    }
-    if (!image) {
-        NSLog(@"[TwitchLite] image fallback failed for %@ (%@)", urlString, body[@"error"] ?: @"decode");
-    }
-    [self finishWithImage:image];
+    NSLog(@"[TwitchLite] image WebKit fallback failed: %@", error.localizedDescription);
+    [self finishWithImage:nil];
 }
 
 @end
@@ -559,12 +617,13 @@ NSString *TVThumbnailURL(NSString *urlString) {
     }];
 }
 
-// Tries both public proxies at the same time and returns the first image.
+// Tries every public proxy at the same time and returns the first image.
 - (void)fetchProxiedImage:(NSString *)urlString completion:(void (^)(UIImage *))completion {
-    NSArray<NSString *> *endpoints = @[
-        TVProxiedImageURLString(urlString),
-        TVDDGProxiedImageURLString(urlString)
-    ];
+    NSArray<NSString *> *endpoints = TVImageProxyEndpointURLs(urlString);
+    if (endpoints.count == 0) {
+        completion(nil);
+        return;
+    }
     __block NSInteger remaining = (NSInteger)endpoints.count;
     __block BOOL delivered = NO;
     for (NSString *endpoint in endpoints) {

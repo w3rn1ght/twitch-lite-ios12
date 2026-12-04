@@ -10,13 +10,30 @@
 #import "TVImageLoader.h"
 #import "TVChatViewController.h"
 #import "TVUserProfileViewController.h"
+#import "TVHLSProxy.h"
 
 static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
+
+static NSString *TVPlayerTimeString(double seconds) {
+    if (!isfinite(seconds) || seconds < 0.0) {
+        seconds = 0.0;
+    }
+    NSInteger total = (NSInteger)floor(seconds + 0.5);
+    NSInteger hours = total / 3600;
+    NSInteger minutes = (total % 3600) / 60;
+    NSInteger secs = total % 60;
+    if (hours > 0) {
+        return [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)hours, (long)minutes, (long)secs];
+    }
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)minutes, (long)secs];
+}
 
 @interface TVChannelViewController () <UIGestureRecognizerDelegate>
 
 @property (nonatomic, copy) NSString *login;
 @property (nonatomic, strong, nullable) TVUser *user;
+@property (nonatomic, strong, nullable) TVVideo *video;
+@property (nonatomic, assign) BOOL isVOD;
 
 @property (nonatomic, strong) UIView *videoContainer;
 @property (nonatomic, strong) AVPlayer *player;
@@ -32,6 +49,7 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 @property (nonatomic, strong) UIButton *chatButton;
 @property (nonatomic, strong) UIButton *qualityButton;
 @property (nonatomic, strong) UISlider *progressSlider;
+@property (nonatomic, strong) UILabel *timeLabel;
 @property (nonatomic, strong) UIButton *liveButton;
 @property (nonatomic, strong) TVLiveBadgeView *liveBadge;
 @property (nonatomic, strong) TVPillView *viewersPill;
@@ -61,6 +79,12 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 @property (nonatomic, assign) BOOL immersive;
 @property (nonatomic, assign) BOOL scrubbing;
 @property (nonatomic, assign) BOOL keyboardVisible;
+@property (nonatomic, assign) double progressRangeStart;
+@property (nonatomic, assign) double progressRangeEnd;
+@property (nonatomic, assign) double progressRangeDuration;
+@property (nonatomic, assign) BOOL followsLive;
+@property (nonatomic, assign) NSTimeInterval lastAutoLiveSeek;
+@property (nonatomic, assign) BOOL usingHLSProxy;
 
 @end
 
@@ -71,8 +95,20 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     if (self) {
         _login = [login copy];
         _controlsVisible = YES;
+        _followsLive = YES;
         self.title = login;
         self.hidesBottomBarWhenPushed = YES;
+        self.edgesForExtendedLayout = UIRectEdgeNone;
+    }
+    return self;
+}
+
+- (instancetype)initWithLogin:(NSString *)login video:(TVVideo *)video {
+    self = [self initWithLogin:login];
+    if (self) {
+        _video = video;
+        _isVOD = video.videoID.length > 0;
+        self.title = video.title.length ? video.title : @"Запись";
     }
     return self;
 }
@@ -86,8 +122,13 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
     [self buildVideo];
     [self buildInfo];
-    [self buildChat];
+    if (!self.isVOD) {
+        [self buildChat];
+    }
     [self buildNavigationItems];
+    if (self.isVOD) {
+        [self applyVideoInfo];
+    }
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(keyboardWillShow:)
@@ -102,7 +143,11 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (!self.user && !self.loadingChannel) {
+    if (self.isVOD) {
+        if (!self.playerItem && !self.startingPlayback) {
+            [self startPlayback];
+        }
+    } else if (!self.user && !self.loadingChannel) {
         [self loadChannel];
     } else if (self.user.isLive && !self.playerItem && !self.startingPlayback) {
         [self startPlayback];
@@ -136,24 +181,38 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [super viewDidLayoutSubviews];
     CGFloat width = CGRectGetWidth(self.view.bounds);
     CGFloat height = CGRectGetHeight(self.view.bounds);
-    BOOL landscape = width > height;
+    BOOL landscape = width > height + 1.0;
 
-    if (self.immersive) {
-        self.videoContainer.frame = self.view.bounds;
+    UIView *chatView = self.chatViewController.view;
+    if (landscape) {
+        // On iPhone/iPad landscape Twitch keeps the chat next to the video, so
+        // both are visible at the same time. The video takes the remaining
+        // space and is still letterboxed by AVPlayerLayer.
+        CGFloat chatWidth = 0.0;
+        if (chatView) {
+            chatWidth = round(MIN(MAX(270.0, width * 0.30), 430.0));
+            chatWidth = MIN(chatWidth, MAX(220.0, width - 320.0));
+        }
+        self.videoContainer.frame = CGRectMake(0.0, 0.0, width - chatWidth, height);
         self.infoView.hidden = YES;
-        self.chatViewController.view.hidden = YES;
-    } else if (landscape) {
-        self.videoContainer.frame = self.view.bounds;
-        self.infoView.hidden = YES;
-        self.chatViewController.view.hidden = YES;
+        if (chatView) {
+            chatView.hidden = NO;
+            chatView.frame = CGRectMake(width - chatWidth, 0.0, chatWidth, height);
+        }
     } else {
         CGFloat videoHeight = floor(width * 9.0 / 16.0);
+        if (chatView) {
+            // Leave enough room for a usable chat column below the video.
+            videoHeight = MIN(videoHeight, MAX(140.0, height - 84.0 - 160.0));
+        }
         self.videoContainer.frame = CGRectMake(0.0, 0.0, width, videoHeight);
         self.infoView.hidden = NO;
         self.infoView.frame = CGRectMake(0.0, videoHeight, width, 84.0);
-        self.chatViewController.view.hidden = NO;
-        self.chatViewController.view.frame = CGRectMake(0.0, videoHeight + 84.0,
-                                                        width, MAX(0.0, height - videoHeight - 84.0));
+        if (chatView) {
+            chatView.hidden = NO;
+            chatView.frame = CGRectMake(0.0, videoHeight + 84.0,
+                                        width, MAX(0.0, height - videoHeight - 84.0));
+        }
     }
 
     self.playerLayer.frame = self.videoContainer.bounds;
@@ -264,6 +323,14 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [self.progressSlider addTarget:self action:@selector(progressTouchUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self.progressSlider addTarget:self action:@selector(progressValueChanged) forControlEvents:UIControlEventValueChanged];
     [self.controlsView addSubview:self.progressSlider];
+
+    self.timeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.timeLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
+    self.timeLabel.textColor = [UIColor whiteColor];
+    self.timeLabel.textAlignment = NSTextAlignmentRight;
+    self.timeLabel.hidden = YES;
+    self.timeLabel.accessibilityLabel = @"Позиция воспроизведения";
+    [self.controlsView addSubview:self.timeLabel];
 
     self.liveButton = [UIButton buttonWithType:UIButtonTypeCustom];
     self.liveButton.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.35];
@@ -385,8 +452,9 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     CGFloat controlsHeight = 92.0;
     self.controlsView.frame = CGRectMake(0.0, height - controlsHeight, width, controlsHeight);
 
-    self.progressSlider.frame = CGRectMake(8.0, 4.0, MAX(120.0, width - 84.0), 30.0);
-    self.liveButton.frame = CGRectMake(width - 72.0, 8.0, 64.0, 26.0);
+    self.progressSlider.frame = CGRectMake(8.0, 4.0, MAX(100.0, width - 154.0), 30.0);
+    self.timeLabel.frame = CGRectMake(width - 146.0, 8.0, 64.0, 24.0);
+    self.liveButton.frame = CGRectMake(width - 74.0, 8.0, 66.0, 26.0);
 
     CGFloat buttonY = controlsHeight - 42.0;
     self.playButton.frame = CGRectMake(10.0, buttonY, 32.0, 32.0);
@@ -464,6 +532,49 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [self.view setNeedsLayout];
 }
 
+- (void)applyVideoInfo {
+    self.title = self.login.length ? self.login : @"Запись";
+    NSString *channelName = self.login.length ? self.login : @"Twitch";
+    self.nameLabel.text = channelName;
+    [self.avatarView setURLString:nil displayName:channelName];
+    self.titleLabel.text = self.video.title.length ? self.video.title : @"Запись трансляции";
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (self.video.gameName.length) {
+        [parts addObject:self.video.gameName];
+    }
+    if (self.video.views > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%@ просмотров", TVFormatCount(self.video.views)]];
+    }
+    if (self.video.createdAt) {
+        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"ru_RU"];
+        formatter.dateFormat = @"d MMM yyyy";
+        [parts addObject:[formatter stringFromDate:self.video.createdAt]];
+    }
+    self.gameLabel.text = parts.count ? [parts componentsJoinedByString:@" · "] : @"Запись трансляции";
+    self.liveBadge.hidden = YES;
+    self.viewersPill.hidden = YES;
+
+    __weak typeof(self) weakSelf = self;
+    [[TVAPI shared] fetchChannelWithLogin:self.login completion:^(TVUser *channel, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.isVOD || !channel) {
+            return;
+        }
+        // Keep the VOD title; only borrow the channel identity.
+        strongSelf.user = channel;
+        NSString *name = channel.displayName.length ? channel.displayName : channel.login;
+        if (name.length) {
+            strongSelf.title = name;
+            strongSelf.nameLabel.text = name;
+            [strongSelf.avatarView setURLString:channel.avatarURL displayName:name];
+        }
+        [strongSelf updateFavoriteButton];
+        [strongSelf.view setNeedsLayout];
+    }];
+}
+
 - (void)showOffline {
     [self.loadingOverlay stop];
     self.errorLabel.text = @"Канал сейчас не в эфире";
@@ -486,20 +597,23 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 #pragma mark - Playback
 
 - (void)startPlayback {
-    if (self.startingPlayback || !self.user.isLive) {
+    if (self.startingPlayback) {
+        return;
+    }
+    if (!self.isVOD && !self.user.isLive) {
         return;
     }
     self.startingPlayback = YES;
     self.errorLabel.hidden = YES;
     self.retryButton.hidden = YES;
     [self.loadingOverlay start];
-    self.loadingOverlay.textLabel.text = @"Загрузка потока…";
+    self.loadingOverlay.textLabel.text = self.isVOD ? @"Загрузка записи…" : @"Загрузка потока…";
 
     [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
 
     __weak typeof(self) weakSelf = self;
-    [[TVAPI shared] fetchPlaybackURLForLogin:self.login completion:^(NSURL *url, NSError *error) {
+    void (^handler)(NSURL *, NSError *) = ^(NSURL *url, NSError *error) {
         __strong typeof(self) strongSelf = weakSelf;
         if (!strongSelf) {
             return;
@@ -510,14 +624,34 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
             return;
         }
         [strongSelf playURL:url];
-    }];
+    };
+    if (self.isVOD) {
+        [[TVAPI shared] fetchPlaybackURLForVideoID:self.video.videoID completion:handler];
+    } else {
+        [[TVAPI shared] fetchPlaybackURLForLogin:self.login completion:handler];
+    }
 }
 
 - (void)playURL:(NSURL *)url {
+    [self playURL:url useProxy:TVAdsFilterEnabled()];
+}
+
+- (void)playURL:(NSURL *)url useProxy:(BOOL)useProxy {
     [self removePlayerItemObserver];
     self.masterURL = url;
     [self loadQualitiesForURL:url];
-    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+    NSURL *playbackURL = url;
+    self.usingHLSProxy = NO;
+    if (useProxy) {
+        NSURL *proxied = [[TVHLSProxy shared] proxiedMasterURLForURL:url];
+        if (proxied) {
+            playbackURL = proxied;
+            self.usingHLSProxy = YES;
+        } else {
+            NSLog(@"[TwitchLite] HLS proxy unavailable, playing the original playlist");
+        }
+    }
+    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:playbackURL];
     if (self.selectedBitrate > 0.0) {
         item.preferredPeakBitRate = self.selectedBitrate;
     }
@@ -569,6 +703,23 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
             [self updateProgress];
             [self showControls];
         } else if (item.status == AVPlayerItemStatusFailed) {
+            if (self.usingHLSProxy) {
+                // The loopback ad filter is an optional layer. If AVPlayer
+                // cannot play its playlist for any reason, fall back to the
+                // original Twitch URL instead of showing a playback error.
+                NSLog(@"[TwitchLite] proxied playback failed (%@), retrying the original URL",
+                      item.error.localizedDescription ?: @"no error");
+                self.usingHLSProxy = NO;
+                NSURL *original = self.masterURL;
+                __weak typeof(self) weakSelf = self;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(self) strongSelf = weakSelf;
+                    if (strongSelf && original) {
+                        [strongSelf playURL:original useProxy:NO];
+                    }
+                });
+                return;
+            }
             [self showPlaybackError:item.error.localizedDescription ?: @"Не удалось воспроизвести поток."];
         }
         return;
@@ -597,11 +748,12 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     [self exitImmersive];
     self.controlsView.hidden = NO;
     self.controlsView.alpha = 1.0;
-    BOOL live = self.user.stream != nil;
+    BOOL live = !self.isVOD && (self.user.stream != nil || self.user.isLive);
     self.liveBadge.hidden = !live;
     self.liveBadge.alpha = 1.0;
     self.viewersPill.hidden = !live;
     self.viewersPill.alpha = 1.0;
+    self.chatButton.hidden = self.isVOD;
     self.controlsVisible = YES;
     [self.view setNeedsLayout];
     [self scheduleHideControls];
@@ -635,8 +787,6 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
         self.controlsView.alpha = 0.0;
         self.liveBadge.alpha = 0.0;
         self.viewersPill.alpha = 0.0;
-        self.infoView.alpha = 0.0;
-        self.chatViewController.view.alpha = 0.0;
     } completion:^(BOOL finished) {
         if (!self.immersive) {
             return;
@@ -644,9 +794,9 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
         self.controlsView.hidden = YES;
         self.liveBadge.hidden = YES;
         self.viewersPill.hidden = YES;
-        self.infoView.hidden = YES;
-        self.chatViewController.view.hidden = YES;
     }];
+    // Chat and channel info stay on screen: the user asked for chat to remain
+    // visible next to the video, like the official client.
     [self.navigationController setNavigationBarHidden:YES animated:YES];
     [self.view setNeedsLayout];
 }
@@ -657,15 +807,11 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     }
     self.immersive = NO;
     self.controlsView.hidden = NO;
-    BOOL live = self.user.stream != nil;
+    BOOL live = !self.isVOD && (self.user.stream != nil || self.user.isLive);
     self.liveBadge.hidden = !live;
     self.viewersPill.hidden = !live;
-    self.infoView.hidden = NO;
-    self.chatViewController.view.hidden = NO;
     self.liveBadge.alpha = 1.0;
     self.viewersPill.alpha = 1.0;
-    self.infoView.alpha = 1.0;
-    self.chatViewController.view.alpha = 1.0;
     [self.navigationController setNavigationBarHidden:NO animated:YES];
     [self.view setNeedsLayout];
 }
@@ -687,7 +833,7 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
 - (void)playPauseTapped {
     if (!self.playerItem) {
-        if (self.user.isLive) {
+        if (self.isVOD || self.user.isLive) {
             [self startPlayback];
         }
         return;
@@ -723,7 +869,7 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 }
 
 - (void)retryTapped {
-    if (self.user.isLive) {
+    if (self.isVOD || self.user.isLive) {
         [self startPlayback];
     } else {
         [self loadChannel];
@@ -758,7 +904,7 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 - (void)loadQualitiesForURL:(NSURL *)url {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 20.0;
-    [request setValue:@"TwitchLite/1.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -906,31 +1052,87 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
     if (!item || !self.player) {
         self.progressSlider.hidden = YES;
         self.liveButton.hidden = YES;
+        self.timeLabel.hidden = YES;
         return;
     }
-    NSArray<NSValue *> *ranges = item.seekableTimeRanges;
-    if (ranges.count == 0) {
+
+    double current = CMTimeGetSeconds(item.currentTime);
+    if (!isfinite(current)) {
+        current = 0.0;
+    }
+
+    double start = 0.0;
+    double end = 0.0;
+    double window = 0.0;
+
+    if (self.isVOD) {
+        double duration = CMTimeGetSeconds(item.duration);
+        if (isfinite(duration) && duration > 0.0) {
+            start = 0.0;
+            end = duration;
+            window = duration;
+        }
+    }
+
+    if (window <= 0.0) {
+        NSArray<NSValue *> *ranges = item.seekableTimeRanges;
+        if (ranges.count > 0) {
+            CMTimeRange range = [ranges.lastObject CMTimeRangeValue];
+            double rangeStart = CMTimeGetSeconds(range.start);
+            double rangeDuration = CMTimeGetSeconds(range.duration);
+            if (isfinite(rangeStart) && isfinite(rangeDuration) && rangeDuration > 0.0) {
+                start = rangeStart;
+                window = rangeDuration;
+                end = rangeStart + rangeDuration;
+            }
+        }
+    }
+
+    if (window <= 0.0 || !isfinite(window) || !isfinite(end)) {
         self.progressSlider.hidden = YES;
         self.liveButton.hidden = YES;
+        self.timeLabel.hidden = YES;
         return;
     }
-    CMTimeRange range = [ranges.lastObject CMTimeRangeValue];
-    double start = CMTimeGetSeconds(range.start);
-    double duration = CMTimeGetSeconds(range.duration);
-    double end = start + duration;
-    double current = CMTimeGetSeconds(item.currentTime);
-    if (!isfinite(start) || !isfinite(duration) || duration <= 0.0 || !isfinite(current)) {
-        return;
-    }
+
+    self.progressRangeStart = start;
+    self.progressRangeEnd = end;
+    self.progressRangeDuration = window;
+
     self.progressSlider.hidden = NO;
-    self.liveButton.hidden = NO;
+    self.timeLabel.hidden = NO;
+    self.progressSlider.minimumValue = 0.0;
+    self.progressSlider.maximumValue = window;
     if (!self.scrubbing) {
-        self.progressSlider.minimumValue = start;
-        self.progressSlider.maximumValue = end;
-        self.progressSlider.value = MIN(MAX(current, start), end);
+        self.progressSlider.value = (float)MIN(MAX(current - start, 0.0), window);
     }
+
     double behind = MAX(0.0, end - current);
-    self.liveButton.alpha = behind > 6.0 ? 1.0 : 0.5;
+
+    if (self.isVOD) {
+        self.liveButton.hidden = YES;
+        double elapsed = MIN(MAX(current - start, 0.0), window);
+        self.timeLabel.text = [NSString stringWithFormat:@"%@ / %@",
+                               TVPlayerTimeString(elapsed), TVPlayerTimeString(window)];
+        return;
+    }
+
+    self.liveButton.hidden = NO;
+    self.liveButton.alpha = behind > 6.0 ? 1.0 : 0.55;
+    if (behind <= 3.0) {
+        self.timeLabel.text = @"LIVE";
+    } else {
+        self.timeLabel.text = [NSString stringWithFormat:@"-%@", TVPlayerTimeString(behind)];
+    }
+
+    // Removing ad segments makes the live edge jump forward by the ad length.
+    // Follow it instead of leaving a viewer who was watching live behind.
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (self.followsLive && self.wantsPlaying && !self.scrubbing &&
+        behind > 12.0 && now - self.lastAutoLiveSeek > 4.0) {
+        self.lastAutoLiveSeek = now;
+        [self seekToLiveEdge];
+    }
 }
 
 - (void)progressTouchDown {
@@ -940,31 +1142,63 @@ static void *TVPlayerItemStatusContext = &TVPlayerItemStatusContext;
 
 - (void)progressValueChanged {
     self.scrubbing = YES;
+    // Show the target timestamp while the user drags, instead of the live
+    // distance, so the position is predictable.
+    double target = self.progressRangeStart + self.progressSlider.value;
+    if (self.isVOD) {
+        self.timeLabel.text = [NSString stringWithFormat:@"%@ / %@",
+                               TVPlayerTimeString(target - self.progressRangeStart),
+                               TVPlayerTimeString(self.progressRangeDuration)];
+    } else {
+        double behind = MAX(0.0, self.progressRangeEnd - target);
+        self.timeLabel.text = behind <= 3.0 ? @"LIVE"
+                                           : [NSString stringWithFormat:@"-%@", TVPlayerTimeString(behind)];
+    }
 }
 
 - (void)progressTouchUp {
     self.scrubbing = NO;
-    double target = self.progressSlider.value;
-    if (isfinite(target)) {
-        [self.player seekToTime:CMTimeMakeWithSeconds(target, 600)
-                toleranceBefore:kCMTimeZero
-                 toleranceAfter:kCMTimeZero];
+    double target = self.progressRangeStart + self.progressSlider.value;
+    if (!isfinite(target) || self.progressRangeDuration <= 0.0) {
+        [self scheduleHideControls];
+        return;
     }
+    double lower = self.progressRangeStart;
+    double upper = self.progressRangeEnd;
+    if (self.isVOD) {
+        target = MIN(MAX(target, lower), MAX(lower, upper - 0.5));
+    } else {
+        target = MIN(MAX(target, lower), MAX(lower, upper - 1.5));
+        self.followsLive = (target >= upper - 6.0);
+    }
+    [self.player seekToTime:CMTimeMakeWithSeconds(target, 600)
+            toleranceBefore:CMTimeMakeWithSeconds(1.0, 600)
+             toleranceAfter:CMTimeMakeWithSeconds(1.0, 600)];
     [self scheduleHideControls];
 }
 
-- (void)goLiveTapped {
+- (void)seekToLiveEdge {
     NSArray<NSValue *> *ranges = self.playerItem.seekableTimeRanges;
     if (ranges.count == 0) {
         return;
     }
     CMTimeRange range = [ranges.lastObject CMTimeRangeValue];
     CMTime end = CMTimeRangeGetEnd(range);
-    CMTime target = CMTimeSubtract(end, CMTimeMakeWithSeconds(2.0, 600));
+    CMTime target = CMTimeSubtract(end, CMTimeMakeWithSeconds(1.5, 600));
     if (CMTimeCompare(target, range.start) < 0) {
         target = range.start;
     }
-    [self.player seekToTime:target toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    [self.player seekToTime:target
+            toleranceBefore:CMTimeMakeWithSeconds(0.5, 600)
+             toleranceAfter:CMTimeMakeWithSeconds(0.5, 600)];
+}
+
+- (void)goLiveTapped {
+    if (self.isVOD) {
+        return;
+    }
+    self.followsLive = YES;
+    [self seekToLiveEdge];
     [self showControls];
 }
 
