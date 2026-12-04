@@ -78,6 +78,11 @@ static NSString *TVEncodeQueryValue(NSString *value) {
 - (void)performHelixGETPath:(NSString *)path
                  queryItems:(NSArray<NSURLQueryItem *> *)queryItems
                  completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion;
+- (void)performHelixGETPath:(NSString *)path
+                 queryItems:(NSArray<NSURLQueryItem *> *)queryItems
+                  clientIDs:(NSArray<NSString *> *)clientIDs
+                    attempt:(NSUInteger)attempt
+                 completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion;
 - (void)fetchHelixUsersWithIDs:(NSArray<NSString *> *)userIDs
                     completion:(void (^)(NSArray<TVUser *> * _Nullable users, NSError * _Nullable error))completion;
 - (void)sortFollowedChannels:(NSMutableArray<TVUser *> *)channels;
@@ -673,80 +678,88 @@ static NSString *TVEncodeQueryValue(NSString *value) {
 - (void)performHelixGETPath:(NSString *)path
                  queryItems:(NSArray<NSURLQueryItem *> *)queryItems
                  completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion {
+    [self performHelixGETPath:path
+                   queryItems:queryItems
+                    clientIDs:[self clientIDCandidates]
+                      attempt:0
+                   completion:completion];
+}
+
+- (void)performHelixGETPath:(NSString *)path
+                 queryItems:(NSArray<NSURLQueryItem *> *)queryItems
+                  clientIDs:(NSArray<NSString *> *)clientIDs
+                    attempt:(NSUInteger)attempt
+                 completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion {
+    if (attempt >= clientIDs.count) {
+        if (completion) completion(nil, TVAPIError(@"Twitch не принял токен входа. Войдите в аккаунт заново."));
+        return;
+    }
     NSString *token = [TVSession shared].token;
     if (token.length == 0) {
         if (completion) completion(nil, TVAPIError(@"Нет токена входа."));
         return;
     }
-    NSArray<NSString *> *clientIDs = [self clientIDCandidates];
-    __block NSUInteger attempt = 0;
+    NSString *clientID = clientIDs[attempt];
+    NSURLComponents *components =
+        [NSURLComponents componentsWithString:[@"https://api.twitch.tv" stringByAppendingString:path]];
+    components.queryItems = queryItems;
+    NSURL *url = components.URL;
+    if (!url) {
+        if (completion) completion(nil, TVAPIError(@"Не удалось собрать запрос к Twitch."));
+        return;
+    }
 
-    __block void (^run)(void);
-    run = ^{
-        if (attempt >= clientIDs.count) {
-            if (completion) completion(nil, TVAPIError(@"Twitch не принял токен входа. Войдите в аккаунт заново."));
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"GET";
+    request.timeoutInterval = 20.0;
+    [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
+    [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
+    [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+                                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) {
             return;
         }
-        NSString *clientID = clientIDs[attempt];
-        NSURLComponents *components =
-            [NSURLComponents componentsWithString:[@"https://api.twitch.tv" stringByAppendingString:path]];
-        components.queryItems = queryItems;
-        NSURL *url = components.URL;
-        if (!url) {
-            if (completion) completion(nil, TVAPIError(@"Не удалось собрать запрос к Twitch."));
+        if (error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, error); });
             return;
         }
-
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-        request.HTTPMethod = @"GET";
-        request.timeoutInterval = 20.0;
-        [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
-        [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
-        [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-        [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
-
-        __weak typeof(self) weakSelf = self;
-        NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
-                                                                     completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            __strong typeof(self) strongSelf = weakSelf;
-            if (!strongSelf) {
-                return;
-            }
-            if (error) {
-                dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, error); });
-                return;
-            }
-            NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-            NSInteger status = http.statusCode;
-            if (http && (status == 401 || status == 403) && attempt + 1 < clientIDs.count) {
-                attempt += 1;
-                strongSelf.clientIDOverride = clientIDs[attempt];
-                strongSelf.authSchemeOverride = @"Bearer";
-                run();
-                return;
-            }
-            if (http && (status < 200 || status >= 300)) {
-                NSString *message = status == 401 || status == 403
-                    ? @"Twitch не принял токен входа. Войдите в аккаунт заново."
-                    : [NSString stringWithFormat:@"Twitch API вернул HTTP %ld.", (long)status];
-                dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, TVAPIError(message)); });
-                return;
-            }
-            NSError *parseError = nil;
-            id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
-            if (![json isKindOfClass:[NSDictionary class]]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (completion) completion(nil, parseError ?: TVAPIError(@"Twitch вернул пустой ответ."));
-                });
-                return;
-            }
-            strongSelf.clientIDOverride = clientID;
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        NSInteger status = http.statusCode;
+        if (http && (status == 401 || status == 403) && attempt + 1 < clientIDs.count) {
+            strongSelf.clientIDOverride = clientIDs[attempt + 1];
             strongSelf.authSchemeOverride = @"Bearer";
-            dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion((NSDictionary *)json, nil); });
-        }];
-        [task resume];
-    };
-    run();
+            [strongSelf performHelixGETPath:path
+                                 queryItems:queryItems
+                                  clientIDs:clientIDs
+                                    attempt:attempt + 1
+                                 completion:completion];
+            return;
+        }
+        if (http && (status < 200 || status >= 300)) {
+            NSString *message = status == 401 || status == 403
+                ? @"Twitch не принял токен входа. Войдите в аккаунт заново."
+                : [NSString stringWithFormat:@"Twitch API вернул HTTP %ld.", (long)status];
+            dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, TVAPIError(message)); });
+            return;
+        }
+        NSError *parseError = nil;
+        id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
+        if (![json isKindOfClass:[NSDictionary class]]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) completion(nil, parseError ?: TVAPIError(@"Twitch вернул пустой ответ."));
+            });
+            return;
+        }
+        strongSelf.clientIDOverride = clientID;
+        strongSelf.authSchemeOverride = @"Bearer";
+        dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion((NSDictionary *)json, nil); });
+    }];
+    [task resume];
 }
 
 - (void)fetchHelixUsersWithIDs:(NSArray<NSString *> *)userIDs
