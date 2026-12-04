@@ -85,8 +85,18 @@ static NSArray<NSString *> *TVImageProxyEndpointURLs(NSString *urlString) {
     [endpoints addObject:TVProxiedImageURLString(urlString)];
     [endpoints addObject:TVDDGProxiedImageURLString(urlString)];
 
+    NSString *rest = TVProxyEncodedSource(urlString);
+    if (rest.length) {
+        // Same wsrv.nl service on its alternate hostname. Some ISPs filter one
+        // hostname but not the other, and the API is identical.
+        [endpoints addObject:[NSString stringWithFormat:@"https://images.weserv.nl/?url=%@", rest]];
+    }
+
     NSString *encoded = TVFullyEncodedURLString(urlString);
     if (encoded.length) {
+        // The legacy DuckDuckGo hostname is still served and is often reachable
+        // when external-content.duckduckgo.com is blocked.
+        [endpoints addObject:[NSString stringWithFormat:@"https://proxy.duckduckgo.com/iu/?u=%@", encoded]];
         [endpoints addObject:[NSString stringWithFormat:@"https://api.codetabs.com/v1/proxy?quest=%@", encoded]];
         [endpoints addObject:[NSString stringWithFormat:@"https://corsproxy.io/?url=%@", encoded]];
         [endpoints addObject:[NSString stringWithFormat:@"https://api.allorigins.win/raw?url=%@", encoded]];

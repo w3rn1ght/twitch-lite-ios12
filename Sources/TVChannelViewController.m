@@ -904,7 +904,7 @@ static NSString *TVPlayerTimeString(double seconds) {
 - (void)loadQualitiesForURL:(NSURL *)url {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 20.0;
-    [request setValue:@"TwitchLite/1.5 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.1 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -1105,6 +1105,9 @@ static NSString *TVPlayerTimeString(double seconds) {
     self.progressSlider.maximumValue = window;
     if (!self.scrubbing) {
         self.progressSlider.value = (float)MIN(MAX(current - start, 0.0), window);
+    } else {
+        // While the user drags, progressValueChanged owns the time label.
+        return;
     }
 
     double behind = MAX(0.0, end - current);
