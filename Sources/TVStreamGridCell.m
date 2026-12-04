@@ -88,19 +88,31 @@
 }
 
 - (void)configureWithUser:(TVUser *)user {
-    if (user.stream) {
-        [self configureWithStream:user.stream];
-        return;
-    }
+    // The follows payload attaches the stream to the user but does not always
+    // include stream.broadcaster, so the channel identity must come from the
+    // user itself. Relying on stream.broadcaster left some rows with a "?" and
+    // no nickname.
     self.login = user.login ?: @"";
     NSString *name = user.displayName.length ? user.displayName : user.login;
     self.nameLabel.text = name;
     [self.avatarView setURLString:user.avatarURL displayName:name];
-    self.thumbnailView.alpha = 0.45;
-    self.thumbnailView.urlString = nil;
-    self.liveBadge.hidden = YES;
-    self.titleLabel.text = @"Канал не в эфире";
-    self.metaLabel.text = @"Офлайн";
+
+    TVStream *stream = user.stream;
+    if (stream) {
+        self.thumbnailView.alpha = 1.0;
+        self.thumbnailView.urlString = TVThumbnailURL(stream.previewURL);
+        self.liveBadge.hidden = NO;
+        self.titleLabel.text = stream.title.length ? stream.title : @"Без названия";
+        self.metaLabel.text = [NSString stringWithFormat:@"%@ · %@ зрителей",
+                               stream.gameName.length ? stream.gameName : @"Стрим",
+                               TVFormatViewers(stream.viewers)];
+    } else {
+        self.thumbnailView.alpha = 0.45;
+        self.thumbnailView.urlString = nil;
+        self.liveBadge.hidden = YES;
+        self.titleLabel.text = @"Канал не в эфире";
+        self.metaLabel.text = @"Офлайн";
+    }
     [self refreshFavoriteState];
 }
 

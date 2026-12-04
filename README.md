@@ -77,7 +77,7 @@ export THEOS_MAKE_PATH=$THEOS/makefiles
 make package FINALPACKAGE=1
 ```
 
-Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.5.4_iphoneos-arm.deb`.
+Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.5.5_iphoneos-arm.deb`.
 
 Скрипт-обёртка (выставляет права на maintainer-скрипты и запускает сборку):
 
@@ -89,7 +89,7 @@ make package FINALPACKAGE=1
 
 В репозитории есть workflow `.github/workflows/build.yml`: он поднимает
 macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` и складывает его в
-артефакты. При пуше тега вида `v1.5.4` пакет автоматически прикрепляется к
+артефакты. При пуше тега вида `v1.5.5` пакет автоматически прикрепляется к
 релизу.
 
 Запуск вручную: **Actions → Build Twitch Lite → Run workflow**.
@@ -99,7 +99,7 @@ macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` 
 ```sh
 scp packages/*.deb root@<ipadress>:/var/root/
 ssh root@<ipadress>
-dpkg -i /var/root/com.w3rn1ght.twitchlite_1.5.4_iphoneos-arm.deb
+dpkg -i /var/root/com.w3rn1ght.twitchlite_1.5.5_iphoneos-arm.deb
 ```
 
 `postinst` только обновляет кэш иконок (`uicache`) и всегда завершается успешно,

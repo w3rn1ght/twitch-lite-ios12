@@ -27,6 +27,10 @@
 @property (nonatomic, assign) BOOL hasConnectedOnce;
 @property (nonatomic, assign) BOOL lastLoggedIn;
 @property (nonatomic, assign) CGFloat keyboardOverlap;
+// The controller that opened the modal profile, so it can be dismissed again
+// even when the chat is embedded (its own navigationController belongs to the
+// player screen).
+@property (nonatomic, weak, nullable) UIViewController *profilePresenter;
 @end
 
 @implementation TVChatViewController
@@ -367,14 +371,19 @@
         return;
     }
     TVUserProfileViewController *profile = [[TVUserProfileViewController alloc] initWithLogin:login];
-    if (self.navigationController) {
+
+    // A standalone (modal) chat owns its navigation controller, so pushing keeps
+    // a normal back button. The chat embedded next to the player must NOT push:
+    // it shares the player's navigation controller, whose bar is hidden by the
+    // immersive mode, which made the back button disappear. Present it modally
+    // instead, from the player screen, so it sits above the auto-hiding chrome.
+    if (!self.embedsInPlayer && self.navigationController) {
         [self.navigationController pushViewController:profile animated:YES];
         return;
     }
-    // The side chat is embedded in the player without a navigation controller,
-    // so there is nothing to push onto. Present the profile inside a fresh
-    // navigation controller and give it a "Назад" button, otherwise there would
-    // be no way to return to the stream.
+
+    UIViewController *presenter = self.embedsInPlayer ? (self.parentViewController ?: self) : self;
+    self.profilePresenter = presenter;
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:profile];
     TVStyleNavigationBar(nav.navigationBar);
     profile.navigationItem.leftBarButtonItem =
@@ -383,11 +392,13 @@
                                         target:self
                                         action:@selector(closeProfileTapped)];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:nav animated:YES completion:nil];
+    [presenter presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)closeProfileTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    UIViewController *presenter = self.profilePresenter ?: self;
+    self.profilePresenter = nil;
+    [presenter dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)replyToMessage:(TVChatMessage *)message {
