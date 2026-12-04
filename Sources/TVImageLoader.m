@@ -782,6 +782,15 @@ static NSArray<NSString *> *TVImageProxyEndpointURLs(NSString *urlString) {
     return self;
 }
 
+// The property is named `urlString`, so its setter is `setUrlString:` (the
+// first letter is capitalized, the rest kept as-is). This method must have
+// exactly that name; `setURLString:` is a different selector and property
+// assignment would silently use the synthesized setter instead.
+- (void)setUrlString:(NSString *)urlString {
+    [self setURLString:urlString placeholderImage:self.placeholderImage];
+}
+
+// Kept for callers that use the explicit capitalized name.
 - (void)setURLString:(NSString *)urlString {
     [self setURLString:urlString placeholderImage:self.placeholderImage];
 }
