@@ -361,9 +361,13 @@
     __block NSString *previewReport = @"нет ответа";
     __block NSString *loaderReport = @"нет данных";
     __block NSString *proxyReport = @"выключен";
+    __block NSString *weservReport = @"выключен";
     __block NSString *ddgReport = @"выключен";
+    __block NSString *ddgLegacyReport = @"выключен";
     __block NSString *apiReport = @"нет ответа";
     dispatch_group_t group = dispatch_group_create();
+
+    NSString *probeBoxArt = @"https://static-cdn.jtvnw.net/ttv-boxart/509658-120x160.jpg";
 
     dispatch_group_enter(group);
     [[TVImageLoader shared] probeURL:@"https://static-cdn.jtvnw.net/jtv_user_pictures/e437c251-ced5-476f-b3c6-fd6686c51550-profile_image-70x70.png"
@@ -373,7 +377,7 @@
     }];
 
     dispatch_group_enter(group);
-    [[TVImageLoader shared] probeURL:@"https://static-cdn.jtvnw.net/ttv-boxart/509658-120x160.jpg"
+    [[TVImageLoader shared] probeURL:probeBoxArt
                           completion:^(NSString *report) {
         boxArtReport = report ?: @"—";
         dispatch_group_leave(group);
@@ -381,16 +385,30 @@
 
     if (TVImageProxyEnabled()) {
         dispatch_group_enter(group);
-        [[TVImageLoader shared] probeURL:TVProxiedImageURLString(@"https://static-cdn.jtvnw.net/ttv-boxart/509658-120x160.jpg")
+        [[TVImageLoader shared] probeURL:TVProxiedImageURLString(probeBoxArt)
                               completion:^(NSString *report) {
             proxyReport = report ?: @"—";
             dispatch_group_leave(group);
         }];
 
         dispatch_group_enter(group);
-        [[TVImageLoader shared] probeURL:TVDDGProxiedImageURLString(@"https://static-cdn.jtvnw.net/ttv-boxart/509658-120x160.jpg")
+        [[TVImageLoader shared] probeURL:TVWeservAltImageURLString(probeBoxArt)
+                              completion:^(NSString *report) {
+            weservReport = report ?: @"—";
+            dispatch_group_leave(group);
+        }];
+
+        dispatch_group_enter(group);
+        [[TVImageLoader shared] probeURL:TVDDGProxiedImageURLString(probeBoxArt)
                               completion:^(NSString *report) {
             ddgReport = report ?: @"—";
+            dispatch_group_leave(group);
+        }];
+
+        dispatch_group_enter(group);
+        [[TVImageLoader shared] probeURL:TVDDGLegacyProxiedImageURLString(probeBoxArt)
+                              completion:^(NSString *report) {
+            ddgLegacyReport = report ?: @"—";
             dispatch_group_leave(group);
         }];
     }
@@ -460,10 +478,22 @@
             @"Превью (CDN): %@\n"
             @"Загрузчик: %@\n"
             @"Прокси wsrv: %@\n"
-            @"Прокси DDG: %@\n\n"
+            @"Прокси weserv: %@\n"
+            @"Прокси DDG: %@\n"
+            @"Прокси DDG legacy: %@\n\n"
             @"Если CDN отвечает ошибкой, а прокси работает, картинки блокирует сеть — оставьте прокси включённым.",
-            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, previewReport, loaderReport, proxyReport, ddgReport];
-        TVShowAlert(strongSelf, @"Диагностика", message);
+            version, device.model, device.systemVersion, apiReport, avatarReport, boxArtReport, previewReport, loaderReport, proxyReport, weservReport, ddgReport, ddgLegacyReport];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Диагностика"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Скопировать"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            [UIPasteboard generalPasteboard].string = message;
+            TVShowAlert(strongSelf, @"Скопировано", @"Текст диагностики скопирован в буфер обмена.");
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
+        [strongSelf presentViewController:alert animated:YES completion:nil];
     });
 }
 

@@ -22,6 +22,10 @@ BOOL TVImageProxyEnabled(void);
 NSString *TVProxiedImageURLString(NSString *urlString);
 // Same image through DuckDuckGo's public image proxy (independent of Cloudflare).
 NSString *TVDDGProxiedImageURLString(NSString *urlString);
+// wsrv.nl on its alternate images.weserv.nl hostname.
+NSString *TVWeservAltImageURLString(NSString *urlString);
+// DuckDuckGo's legacy proxy.duckduckgo.com hostname.
+NSString *TVDDGLegacyProxiedImageURLString(NSString *urlString);
 // Smaller (320x180) variant of a Twitch stream preview, for list thumbnails.
 NSString *TVThumbnailURL(NSString *urlString);
 

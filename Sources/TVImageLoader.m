@@ -57,6 +57,31 @@ NSString *TVDDGProxiedImageURLString(NSString *urlString) {
     return [NSString stringWithFormat:@"https://external-content.duckduckgo.com/iu/?u=%@", encoded];
 }
 
+NSString *TVWeservAltImageURLString(NSString *urlString) {
+    if (urlString.length == 0) {
+        return urlString;
+    }
+    NSString *encoded = TVProxyEncodedSource(urlString);
+    if (encoded.length == 0) {
+        return urlString;
+    }
+    return [NSString stringWithFormat:@"https://images.weserv.nl/?url=%@", encoded];
+}
+
+NSString *TVDDGLegacyProxiedImageURLString(NSString *urlString) {
+    if (urlString.length == 0) {
+        return urlString;
+    }
+    NSCharacterSet *allowed =
+        [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
+    NSString *encoded = [urlString stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    if (encoded.length == 0) {
+        return urlString;
+    }
+    return [NSString stringWithFormat:@"https://proxy.duckduckgo.com/iu/?u=%@", encoded];
+}
+
 NSString *TVThumbnailURL(NSString *urlString) {
     if (urlString.length == 0) {
         return urlString;
@@ -85,18 +110,15 @@ static NSArray<NSString *> *TVImageProxyEndpointURLs(NSString *urlString) {
     [endpoints addObject:TVProxiedImageURLString(urlString)];
     [endpoints addObject:TVDDGProxiedImageURLString(urlString)];
 
-    NSString *rest = TVProxyEncodedSource(urlString);
-    if (rest.length) {
-        // Same wsrv.nl service on its alternate hostname. Some ISPs filter one
-        // hostname but not the other, and the API is identical.
-        [endpoints addObject:[NSString stringWithFormat:@"https://images.weserv.nl/?url=%@", rest]];
-    }
+    // Same wsrv.nl service on its alternate hostname. Some ISPs filter one
+    // hostname but not the other, and the API is identical.
+    [endpoints addObject:TVWeservAltImageURLString(urlString)];
 
     NSString *encoded = TVFullyEncodedURLString(urlString);
     if (encoded.length) {
         // The legacy DuckDuckGo hostname is still served and is often reachable
         // when external-content.duckduckgo.com is blocked.
-        [endpoints addObject:[NSString stringWithFormat:@"https://proxy.duckduckgo.com/iu/?u=%@", encoded]];
+        [endpoints addObject:TVDDGLegacyProxiedImageURLString(urlString)];
         [endpoints addObject:[NSString stringWithFormat:@"https://api.codetabs.com/v1/proxy?quest=%@", encoded]];
         [endpoints addObject:[NSString stringWithFormat:@"https://corsproxy.io/?url=%@", encoded]];
         [endpoints addObject:[NSString stringWithFormat:@"https://api.allorigins.win/raw?url=%@", encoded]];

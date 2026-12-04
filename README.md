@@ -77,7 +77,7 @@ export THEOS_MAKE_PATH=$THEOS/makefiles
 make package FINALPACKAGE=1
 ```
 
-Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.5.1_iphoneos-arm.deb`.
+Готовый пакет появится в `packages/com.w3rn1ght.twitchlite_1.5.2_iphoneos-arm.deb`.
 
 Скрипт-обёртка (выставляет права на maintainer-скрипты и запускает сборку):
 
@@ -89,7 +89,7 @@ make package FINALPACKAGE=1
 
 В репозитории есть workflow `.github/workflows/build.yml`: он поднимает
 macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` и складывает его в
-артефакты. При пуше тега вида `v1.5.1` пакет автоматически прикрепляется к
+артефакты. При пуше тега вида `v1.5.2` пакет автоматически прикрепляется к
 релизу.
 
 Запуск вручную: **Actions → Build Twitch Lite → Run workflow**.
@@ -99,7 +99,7 @@ macOS-раннер, ставит Theos и iOS 12.4 SDK, собирает `.deb` 
 ```sh
 scp packages/*.deb root@<ipadress>:/var/root/
 ssh root@<ipadress>
-dpkg -i /var/root/com.w3rn1ght.twitchlite_1.5.1_iphoneos-arm.deb
+dpkg -i /var/root/com.w3rn1ght.twitchlite_1.5.2_iphoneos-arm.deb
 ```
 
 `postinst` только обновляет кэш иконок (`uicache`) и всегда завершается успешно,
@@ -153,8 +153,9 @@ Keychain-entitlement. Выход из аккаунта очищает обе к�
 
 ## Если не грузятся картинки
 
-Профиль → **Диагностика** — покажет версию iOS, состояние GraphQL API и ответы
-CDN для аватара, обложки и настоящего превью стрима.
+Профиль → **Диагностика** — покажет версию iOS, состояние GraphQL API, ответы
+CDN для аватара, обложки и настоящего превью стрима, а также доступность
+каждого прокси. Кнопка **«Скопировать»** кладёт весь отчёт в буфер обмена.
 Если CDN отвечает ошибкой, картинки блокирует сеть или VPN, а не приложение.
 
 Загрузчик изображений сначала идёт напрямую через `NSURLSession` с браузерным
