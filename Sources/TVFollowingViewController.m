@@ -3,15 +3,50 @@
 #import "TVIcons.h"
 #import "TVAPI.h"
 #import "TVSession.h"
-#import "TVStreamCell.h"
-#import "TVChannelCell.h"
+#import "TVStreamGridCell.h"
 #import "TVCommonViews.h"
 #import "TVChannelViewController.h"
 #import "TVLoginViewController.h"
 
-@interface TVFollowingViewController () <UITableViewDataSource, UITableViewDelegate>
+static NSString *const TVFollowingCellIdentifier = @"following-grid";
+static NSString *const TVFollowingHeaderIdentifier = @"following-header";
 
-@property (nonatomic, strong) UITableView *tableView;
+#pragma mark - Section header
+
+@interface TVFollowingSectionHeader : UICollectionReusableView
+
+@property (nonatomic, strong) UILabel *titleLabel;
+
+@end
+
+@implementation TVFollowingSectionHeader
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = TVColorBackground();
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.textColor = TVColorMuted();
+        _titleLabel.font = TVFont(11.0, UIFontWeightBold);
+        [self addSubview:_titleLabel];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.titleLabel.frame = CGRectMake(16.0, CGRectGetHeight(self.bounds) - 26.0,
+                                       CGRectGetWidth(self.bounds) - 32.0, 18.0);
+}
+
+@end
+
+#pragma mark - Controller
+
+@interface TVFollowingViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+
+@property (nonatomic, strong) UICollectionView *collectionView;
+@property (nonatomic, strong) UICollectionViewFlowLayout *layout;
 @property (nonatomic, strong) TVLoadingOverlay *loadingOverlay;
 @property (nonatomic, strong) UIRefreshControl *refreshControl;
 @property (nonatomic, strong) NSArray<TVUser *> *channels;
@@ -48,40 +83,7 @@
                                         target:self
                                         action:@selector(refreshTapped)];
 
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
-    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
-    TVStyleTableView(self.tableView);
-    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 280.0;
-    self.tableView.contentInset = UIEdgeInsetsMake(4.0, 0.0, 16.0, 0.0);
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    [self.tableView registerClass:[TVStreamCell class] forCellReuseIdentifier:@"stream"];
-    [self.tableView registerClass:[TVChannelCell class] forCellReuseIdentifier:@"channel"];
-    [self.view addSubview:self.tableView];
-
-    self.refreshControl = [[UIRefreshControl alloc] init];
-    self.refreshControl.tintColor = TVColorMuted();
-    [self.refreshControl addTarget:self action:@selector(pulledToRefresh) forControlEvents:UIControlEventValueChanged];
-    self.tableView.refreshControl = self.refreshControl;
-
-    self.loadingOverlay = [[TVLoadingOverlay alloc] initWithFrame:CGRectZero];
-    self.loadingOverlay.translatesAutoresizingMaskIntoConstraints = NO;
-    self.loadingOverlay.textLabel.text = @"Загружаем подписки…";
-    [self.view addSubview:self.loadingOverlay];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [self.tableView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-
-        [self.loadingOverlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.loadingOverlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.loadingOverlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.loadingOverlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-    ]];
+    [self buildCollection];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(sessionChanged:)
@@ -109,9 +111,71 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    if (self.tableView.backgroundView) {
-        self.tableView.backgroundView.frame = self.tableView.bounds;
+    [self updateLayoutForWidth:CGRectGetWidth(self.view.bounds)];
+    if (self.collectionView.backgroundView) {
+        self.collectionView.backgroundView.frame = self.collectionView.bounds;
     }
+}
+
+#pragma mark - UI
+
+- (void)buildCollection {
+    self.layout = [[UICollectionViewFlowLayout alloc] init];
+    self.layout.minimumInteritemSpacing = 12.0;
+    self.layout.minimumLineSpacing = 18.0;
+    self.layout.sectionInset = UIEdgeInsetsMake(6.0, 12.0, 24.0, 12.0);
+
+    self.collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:self.layout];
+    self.collectionView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.collectionView.backgroundColor = TVColorBackground();
+    self.collectionView.alwaysBounceVertical = YES;
+    self.collectionView.dataSource = self;
+    self.collectionView.delegate = self;
+    self.collectionView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    [self.collectionView registerClass:[TVStreamGridCell class] forCellWithReuseIdentifier:TVFollowingCellIdentifier];
+    [self.collectionView registerClass:[TVFollowingSectionHeader class]
+            forSupplementaryViewOfKind:UICollectionElementKindSectionHeader
+                   withReuseIdentifier:TVFollowingHeaderIdentifier];
+    [self.view addSubview:self.collectionView];
+
+    self.refreshControl = [[UIRefreshControl alloc] init];
+    self.refreshControl.tintColor = TVColorMuted();
+    [self.refreshControl addTarget:self action:@selector(pulledToRefresh) forControlEvents:UIControlEventValueChanged];
+    [self.collectionView addSubview:self.refreshControl];
+
+    self.loadingOverlay = [[TVLoadingOverlay alloc] initWithFrame:CGRectZero];
+    self.loadingOverlay.translatesAutoresizingMaskIntoConstraints = NO;
+    self.loadingOverlay.textLabel.text = @"Загружаем подписки…";
+    [self.view addSubview:self.loadingOverlay];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.collectionView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+
+        [self.loadingOverlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.loadingOverlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.loadingOverlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.loadingOverlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+}
+
+- (void)updateLayoutForWidth:(CGFloat)width {
+    if (width <= 0.0) {
+        return;
+    }
+    UIEdgeInsets inset = self.layout.sectionInset;
+    CGFloat available = width - inset.left - inset.right - self.layout.minimumInteritemSpacing;
+    CGFloat itemWidth = floor(available / 2.0);
+    CGFloat itemHeight = [TVStreamGridCell heightForWidth:itemWidth];
+    CGSize newSize = CGSizeMake(itemWidth, itemHeight);
+    if (CGSizeEqualToSize(self.layout.itemSize, newSize)) {
+        return;
+    }
+    self.layout.itemSize = newSize;
+    self.layout.headerReferenceSize = CGSizeMake(width, 42.0);
+    [self.layout invalidateLayout];
 }
 
 #pragma mark - Session
@@ -121,7 +185,7 @@
     self.channels = @[];
     self.liveChannels = @[];
     self.offlineChannels = @[];
-    [self.tableView reloadData];
+    [self.collectionView reloadData];
     [self updateForSession];
     if ([TVSession shared].isLoggedIn) {
         [self loadContent];
@@ -129,7 +193,7 @@
 }
 
 - (void)favoritesChanged:(NSNotification *)notification {
-    [self.tableView reloadData];
+    [self.collectionView reloadData];
 }
 
 - (void)updateForSession {
@@ -151,7 +215,7 @@
 
 - (void)showLoadingStateIfNeeded {
     if (self.channels.count == 0) {
-        self.tableView.backgroundView = nil;
+        self.collectionView.backgroundView = nil;
         [self.loadingOverlay start];
     }
 }
@@ -214,7 +278,7 @@
     }
     self.liveChannels = live;
     self.offlineChannels = offline;
-    [self.tableView reloadData];
+    [self.collectionView reloadData];
 
     if (self.channels.count == 0) {
         __weak typeof(self) weakSelf = self;
@@ -226,7 +290,7 @@
             strongSelf.tabBarController.selectedIndex = 1;
         }];
     } else {
-        self.tableView.backgroundView = nil;
+        self.collectionView.backgroundView = nil;
     }
 }
 
@@ -247,18 +311,18 @@
 }
 
 - (void)showEmptyStateWithTitle:(NSString *)title
-                       subtitle:(NSString *)subtitle
-                    actionTitle:(NSString *)actionTitle
-                         action:(void (^)(void))action {
+                       subtitle:(nullable NSString *)subtitle
+                    actionTitle:(nullable NSString *)actionTitle
+                         action:(void (^ _Nullable)(void))action {
     TVEmptyStateView *empty = [[TVEmptyStateView alloc] initWithIcon:TVIconHeart
                                                               title:title
                                                            subtitle:subtitle
                                                         actionTitle:actionTitle];
     empty.actionBlock = action;
-    self.tableView.backgroundView = empty;
+    self.collectionView.backgroundView = empty;
 }
 
-#pragma mark - UITableView
+#pragma mark - UICollectionView
 
 - (BOOL)sectionIsLive:(NSInteger)section {
     if (self.liveChannels.count > 0) {
@@ -267,74 +331,58 @@
     return NO;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+- (NSInteger)numberOfSectionsInCollectionView:(UICollectionView *)collectionView {
     return (self.liveChannels.count > 0 ? 1 : 0) + (self.offlineChannels.count > 0 ? 1 : 0);
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
     return [self sectionIsLive:section] ? (NSInteger)self.liveChannels.count : (NSInteger)self.offlineChannels.count;
 }
 
 - (TVUser *)userAtIndexPath:(NSIndexPath *)indexPath {
     if ([self sectionIsLive:indexPath.section]) {
-        return self.liveChannels[(NSUInteger)indexPath.row];
+        return self.liveChannels[(NSUInteger)indexPath.item];
     }
-    return self.offlineChannels[(NSUInteger)indexPath.row];
+    return self.offlineChannels[(NSUInteger)indexPath.item];
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView
+                  cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     TVUser *user = [self userAtIndexPath:indexPath];
-    if ([self sectionIsLive:indexPath.section]) {
-        TVStreamCell *cell = [tableView dequeueReusableCellWithIdentifier:@"stream" forIndexPath:indexPath];
-        [cell configureWithUser:user];
-        __weak typeof(self) weakSelf = self;
-        cell.onFavoriteTapped = ^{
-            __strong typeof(self) strongSelf = weakSelf;
-            [[TVSession shared] toggleFavorite:user.login];
-            [strongSelf.tableView reloadData];
-        };
-        return cell;
-    }
-    TVChannelCell *cell = [tableView dequeueReusableCellWithIdentifier:@"channel" forIndexPath:indexPath];
-    [cell configureWithUser:user showFavorite:YES];
+    TVStreamGridCell *cell =
+        [collectionView dequeueReusableCellWithReuseIdentifier:TVFollowingCellIdentifier forIndexPath:indexPath];
+    [cell configureWithUser:user];
     __weak typeof(self) weakSelf = self;
     cell.onFavoriteTapped = ^{
         __strong typeof(self) strongSelf = weakSelf;
         [[TVSession shared] toggleFavorite:user.login];
-        [strongSelf.tableView reloadData];
+        [strongSelf.collectionView reloadData];
     };
     return cell;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+- (UICollectionReusableView *)collectionView:(UICollectionView *)collectionView
+           viewForSupplementaryElementOfKind:(NSString *)kind
+                                 atIndexPath:(NSIndexPath *)indexPath {
+    TVFollowingSectionHeader *header =
+        [collectionView dequeueReusableSupplementaryViewOfKind:kind
+                                           withReuseIdentifier:TVFollowingHeaderIdentifier
+                                                  forIndexPath:indexPath];
     if ([self sectionIsLive:indexPath.section]) {
-        return UITableViewAutomaticDimension;
-    }
-    return 74.0;
-}
-
-- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(tableView.bounds), 38.0)];
-    header.backgroundColor = TVColorBackground();
-
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 12.0, CGRectGetWidth(tableView.bounds) - 32.0, 18.0)];
-    label.textColor = TVColorMuted();
-    label.font = TVFont(11.0, UIFontWeightBold);
-    if ([self sectionIsLive:section]) {
-        label.text = [NSString stringWithFormat:@"В ЭФИРЕ · %ld", (long)self.liveChannels.count];
+        header.titleLabel.text = [NSString stringWithFormat:@"В ЭФИРЕ · %ld", (long)self.liveChannels.count];
     } else {
-        label.text = [NSString stringWithFormat:@"НЕ В ЭФИРЕ · %ld", (long)self.offlineChannels.count];
+        header.titleLabel.text = [NSString stringWithFormat:@"НЕ В ЭФИРЕ · %ld", (long)self.offlineChannels.count];
     }
-    [header addSubview:label];
     return header;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    return 38.0;
+- (CGSize)collectionView:(UICollectionView *)collectionView
+                             layout:(UICollectionViewLayout *)collectionViewLayout
+    referenceSizeForHeaderInSection:(NSInteger)section {
+    return CGSizeMake(CGRectGetWidth(collectionView.bounds), 42.0);
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+- (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
     TVUser *user = [self userAtIndexPath:indexPath];
     if (user.login.length == 0) {
         return;

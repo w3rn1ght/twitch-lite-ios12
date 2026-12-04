@@ -146,7 +146,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     [request setValue:TVTwitchClientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
     [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
-    [request setValue:@"TwitchLite/1.5.3 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -258,7 +258,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"https://www.twitch.tv" forHTTPHeaderField:@"Origin"];
     [request setValue:@"https://www.twitch.tv/" forHTTPHeaderField:@"Referer"];
-    [request setValue:@"TwitchLite/1.5.3 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     NSString *token = [TVSession shared].token;
     if (token.length) {
@@ -405,7 +405,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
     [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [request setValue:@"TwitchLite/1.5.3 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
@@ -715,7 +715,7 @@ static NSString *TVEncodeQueryValue(NSString *value) {
     [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
     [request setValue:clientID forHTTPHeaderField:@"Client-ID"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [request setValue:@"TwitchLite/1.5.3 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request

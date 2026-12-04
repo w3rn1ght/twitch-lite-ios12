@@ -552,7 +552,7 @@ static UIImage *TVQRCodeImage(NSString *string, CGFloat dimension) {
     request.timeoutInterval = 25.0;
     [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [request setValue:@"TwitchLite/1.5.3 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
 
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {

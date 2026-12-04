@@ -369,9 +369,25 @@
     TVUserProfileViewController *profile = [[TVUserProfileViewController alloc] initWithLogin:login];
     if (self.navigationController) {
         [self.navigationController pushViewController:profile animated:YES];
-    } else {
-        [self presentViewController:profile animated:YES completion:nil];
+        return;
     }
+    // The side chat is embedded in the player without a navigation controller,
+    // so there is nothing to push onto. Present the profile inside a fresh
+    // navigation controller and give it a "Назад" button, otherwise there would
+    // be no way to return to the stream.
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:profile];
+    TVStyleNavigationBar(nav.navigationBar);
+    profile.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Назад"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(closeProfileTapped)];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)closeProfileTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)replyToMessage:(TVChatMessage *)message {

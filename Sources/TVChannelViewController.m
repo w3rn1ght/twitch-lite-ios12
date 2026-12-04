@@ -45,7 +45,6 @@ static NSString *TVPlayerTimeString(double seconds) {
 @property (nonatomic, strong) TVGradientView *controlsView;
 @property (nonatomic, strong) UIButton *playButton;
 @property (nonatomic, strong) UIButton *muteButton;
-@property (nonatomic, strong) UIButton *fullscreenButton;
 @property (nonatomic, strong) UIButton *chatButton;
 @property (nonatomic, strong) UIButton *qualityButton;
 @property (nonatomic, strong) UISlider *progressSlider;
@@ -79,6 +78,7 @@ static NSString *TVPlayerTimeString(double seconds) {
 @property (nonatomic, assign) BOOL immersive;
 @property (nonatomic, assign) BOOL scrubbing;
 @property (nonatomic, assign) BOOL keyboardVisible;
+@property (nonatomic, assign) BOOL chatHidden;
 @property (nonatomic, assign) double progressRangeStart;
 @property (nonatomic, assign) double progressRangeEnd;
 @property (nonatomic, assign) double progressRangeDuration;
@@ -183,7 +183,10 @@ static NSString *TVPlayerTimeString(double seconds) {
     CGFloat height = CGRectGetHeight(self.view.bounds);
     BOOL landscape = width > height + 1.0;
 
-    UIView *chatView = self.chatViewController.view;
+    if (self.chatViewController) {
+        self.chatViewController.view.hidden = self.chatHidden;
+    }
+    UIView *chatView = self.chatHidden ? nil : self.chatViewController.view;
     if (landscape) {
         // On iPhone/iPad landscape Twitch keeps the chat next to the video, so
         // both are visible at the same time. The video takes the remaining
@@ -288,12 +291,6 @@ static NSString *TVPlayerTimeString(double seconds) {
                      forState:UIControlStateNormal];
     [self.muteButton addTarget:self action:@selector(muteTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.controlsView addSubview:self.muteButton];
-
-    self.fullscreenButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    [self.fullscreenButton setImage:[TVIcons icon:TVIconFullscreen size:22.0 color:[UIColor whiteColor] weight:2.0]
-                           forState:UIControlStateNormal];
-    [self.fullscreenButton addTarget:self action:@selector(fullscreenTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.controlsView addSubview:self.fullscreenButton];
 
     self.chatButton = [UIButton buttonWithType:UIButtonTypeCustom];
     [self.chatButton setImage:[TVIcons icon:TVIconChat size:21.0 color:[UIColor whiteColor] weight:2.0]
@@ -460,8 +457,7 @@ static NSString *TVPlayerTimeString(double seconds) {
     self.playButton.frame = CGRectMake(10.0, buttonY, 32.0, 32.0);
     self.muteButton.frame = CGRectMake(48.0, buttonY, 32.0, 32.0);
     self.chatButton.frame = CGRectMake(86.0, buttonY, 32.0, 32.0);
-    self.qualityButton.frame = CGRectMake(width - 118.0, buttonY + 2.0, 64.0, 28.0);
-    self.fullscreenButton.frame = CGRectMake(width - 42.0, buttonY, 32.0, 32.0);
+    self.qualityButton.frame = CGRectMake(width - 74.0, buttonY + 2.0, 64.0, 28.0);
 }
 
 - (void)layoutInfo {
@@ -855,19 +851,6 @@ static NSString *TVPlayerTimeString(double seconds) {
     [self showControls];
 }
 
-- (void)fullscreenTapped {
-    if (!self.player) {
-        return;
-    }
-    AVPlayerViewController *controller = [[AVPlayerViewController alloc] init];
-    controller.player = self.player;
-    controller.showsPlaybackControls = YES;
-    controller.videoGravity = AVLayerVideoGravityResizeAspect;
-    controller.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:controller animated:YES completion:nil];
-    [self showControls];
-}
-
 - (void)retryTapped {
     if (self.isVOD || self.user.isLive) {
         [self startPlayback];
@@ -879,24 +862,17 @@ static NSString *TVPlayerTimeString(double seconds) {
 #pragma mark - Chat
 
 - (void)chatTapped {
+    // The chat lives next to (or below) the video. This button hides and shows
+    // that panel instead of opening a second, separate chat window.
+    if (!self.chatViewController) {
+        return;
+    }
+    self.chatHidden = !self.chatHidden;
+    self.chatViewController.view.hidden = self.chatHidden;
+    self.chatButton.alpha = self.chatHidden ? 0.55 : 1.0;
+    self.chatButton.accessibilityLabel = self.chatHidden ? @"Показать чат" : @"Скрыть чат";
+    [self.view setNeedsLayout];
     [self showControls];
-    TVChatViewController *chat = [[TVChatViewController alloc] initWithChannelLogin:self.login];
-    chat.hidesHeader = YES;
-    chat.edgesForExtendedLayout = UIRectEdgeNone;
-    chat.title = @"Чат";
-    chat.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"Закрыть"
-                                         style:UIBarButtonItemStyleDone
-                                        target:self
-                                        action:@selector(closeChatTapped)];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:chat];
-    TVStyleNavigationBar(nav.navigationBar);
-    nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:nav animated:YES completion:nil];
-}
-
-- (void)closeChatTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 #pragma mark - Quality and progress
@@ -904,7 +880,7 @@ static NSString *TVPlayerTimeString(double seconds) {
 - (void)loadQualitiesForURL:(NSURL *)url {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.timeoutInterval = 20.0;
-    [request setValue:@"TwitchLite/1.5.3 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"TwitchLite/1.5.4 (iPhone; iOS 12)" forHTTPHeaderField:@"User-Agent"];
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
